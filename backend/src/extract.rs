@@ -41,6 +41,9 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CLASS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[一二三四五六七八九十百0-9０-９A-Za-z]+班").unwrap());
+static LATIN_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b[A-Z][a-zA-Z'-]{1,24}(?:[ ]+[A-Z][a-zA-Z'-]{1,24}){1,3}\b").unwrap()
+});
 static PERSON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[\p{Han}·]{2,10}|[a-zA-Z][a-zA-Z .'-]{1,75})$").unwrap());
 fn shape(key: &str) -> Shape {
@@ -133,6 +136,9 @@ fn compatible(kind: Shape, v: &str) -> bool {
                     "姓名",
                     "学号",
                     "附件",
+                    "课程",
+                    "课程报告",
+                    "课后作业",
                     "原件",
                     "文件",
                     "个人简历",
@@ -145,6 +151,29 @@ fn compatible(kind: Shape, v: &str) -> bool {
                 ]
                 .contains(&v)
                 && !v.ends_with(['班', '组', '系'])
+                && !["学号", "姓名", "编号", "班级", "作业", "报告"]
+                    .iter()
+                    .any(|key| v.contains(key))
+                && ![
+                    "file",
+                    "copy",
+                    "final",
+                    "demo",
+                    "test",
+                    "scan",
+                    "draft",
+                    "paper",
+                    "report",
+                    "project",
+                    "photo",
+                    "resume",
+                    "unknown",
+                    "homework",
+                    "assignment",
+                    "name",
+                    "id",
+                ]
+                .contains(&v.to_ascii_lowercase().as_str())
                 && !v.ends_with("学院")
                 && !v.ends_with("专业")
         }
@@ -192,9 +221,9 @@ impl Votes {
                 },
             );
         };
-        let conflict = items
-            .get(1)
-            .is_some_and(|(_, v)| v.0 >= 80 && (*score < 100 || v.0 == *score));
+        // A perfect match in one file cannot resolve a different, equally
+        // credible identifier in another file in the same submission.
+        let conflict = items.get(1).is_some_and(|(_, v)| v.0 >= 80);
         let review = conflict || *score < 80;
         let source = if conflict {
             "多个候选，请确认"
@@ -246,6 +275,63 @@ fn template(pattern: &str, value: &str) -> Option<Derived> {
     }
     (text == rest).then_some(result)
 }
+fn trim_context(mut v: &str) -> &str {
+    for label in [
+        "学生姓名",
+        "姓名",
+        "提交人",
+        "作者",
+        "联系人",
+        "学生",
+        "班级",
+    ] {
+        v = v.strip_prefix(label).unwrap_or(v);
+    }
+    for label in [
+        "学号",
+        "姓名",
+        "工号",
+        "班级",
+        "的作业",
+        "课程作业",
+        "实验报告",
+        "作业",
+        "报告",
+    ] {
+        v = v.strip_suffix(label).unwrap_or(v);
+    }
+    if let Some((_, name)) = v.rsplit_once('班')
+        && name.chars().count() >= 2
+    {
+        return name;
+    }
+    v
+}
+fn label_value<'a>(text: &'a str, kind: Shape, targets: &[String]) -> &'a str {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || "：:=＝-".contains(c));
+    let mut end = text.len();
+    for key in targets {
+        if let Some(pos) = text.find(key) {
+            end = end.min(pos);
+        }
+    }
+    let first = text[..end]
+        .split(|c: char| c.is_whitespace() || "，,;；|、_【】()（）".contains(c))
+        .next()
+        .unwrap_or("");
+    match kind {
+        Shape::Person => first.split(['-', '=', '＝']).next().unwrap_or(""),
+        Shape::Code
+            if first.contains('-')
+                && first
+                    .split('-')
+                    .any(|s| s.contains(|c: char| !c.is_ascii() && !digit(c))) =>
+        {
+            first.split('-').next().unwrap_or("")
+        }
+        _ => first,
+    }
+}
 fn matches<'a>(kind: Shape, s: &'a str, key: &str) -> Vec<&'a str> {
     match kind {
         Shape::Other => vec![],
@@ -261,10 +347,12 @@ fn matches<'a>(kind: Shape, s: &'a str, key: &str) -> Vec<&'a str> {
             .find_iter(s)
             .take(128)
             .filter_map(|m| {
-                let v = m.as_str().strip_prefix(key).unwrap_or(m.as_str());
+                let mut v = m.as_str().strip_prefix(key).unwrap_or(m.as_str());
                 if kind == Shape::Person {
-                    let v = v.strip_prefix("姓名").unwrap_or(v);
-                    if v.chars().count() > 5 && !v.contains('·') {
+                    v = trim_context(v);
+                    if (v.chars().count() > 5 && !v.contains('·') && !v.is_ascii())
+                        || (v.is_ascii() && v.len() > 25)
+                    {
                         return None;
                     }
                 } else if v.chars().filter(|c| digit(*c)).count() < 3 {
@@ -281,6 +369,22 @@ fn fields(pattern: &str) -> Vec<&str> {
         .skip(1)
         .filter_map(|x| x.split_once('}').map(|p| p.0))
         .collect()
+}
+// Identifiers must be whole digit sequences. A provider returning a JSON
+// number must not turn "00089" into a second candidate "89".
+fn grounded(kind: Shape, materials: &Inputs, value: &str) -> bool {
+    if !compatible(kind, value) {
+        return false;
+    }
+    materials.values().flatten().any(|s| {
+        if !matches!(kind, Shape::Code | Shape::Phone) {
+            return s.contains(value);
+        }
+        s.match_indices(value).any(|(pos, _)| {
+            !s[..pos].chars().next_back().is_some_and(digit)
+                && !s[pos + value.len()..].chars().next().is_some_and(digit)
+        })
+    })
 }
 impl Extraction {
     pub fn local(rule: &Transform, inputs: &Inputs) -> Self {
@@ -318,11 +422,26 @@ impl Extraction {
                 for (key, vote) in &mut votes {
                     let key = *key;
                     let kind = shape(key);
-                    if let Some(v) = exact.as_ref().and_then(|a| a.get(key)) {
-                        vote.add(kind, v, 100, "模板匹配")
+                    if let Some(v) = exact.as_ref().and_then(|a| a.get(key))
+                        && compatible(kind, v)
+                    {
+                        vote.add(kind, v, 100, "模板匹配");
+                        continue;
                     }
-                    if shape(field) == kind && kind != Shape::Other {
-                        vote.add(kind, s, 98, "同类字段")
+                    if shape(field) == kind && kind != Shape::Other && compatible(kind, s) {
+                        vote.add(kind, s, 98, "同类字段");
+                        continue;
+                    }
+                    let mut labelled = false;
+                    for (pos, matched) in s.match_indices(key).take(12) {
+                        let value = label_value(&s[pos + matched.len()..], kind, &rule.targets);
+                        if compatible(kind, value) {
+                            vote.add(kind, value, 100, "字段标签");
+                            labelled = true;
+                        }
+                    }
+                    if labelled {
+                        continue;
                     }
                     if let Some(index) = ordered.iter().position(|k| *k == key)
                         && ordered.len() == parts.len()
@@ -330,29 +449,22 @@ impl Extraction {
                         let score = if kind == Shape::Other { 72 } else { 86 };
                         vote.add(kind, parts[index], score, "分隔符匹配")
                     }
-                    for (_, tail) in s
-                        .match_indices(key)
-                        .take(12)
-                        .map(|(pos, k)| (pos, &s[pos + k.len()..]))
-                    {
-                        let t = tail.trim_start_matches(|c: char| {
-                            c.is_whitespace() || "：:=＝-".contains(c)
-                        });
-                        if let Some(first) = t
-                            .split(|c: char| {
-                                c.is_whitespace() || "，,;；|、_【】()（）".contains(c)
-                            })
-                            .next()
-                        {
-                            let first = if kind == Shape::Person {
-                                first.split('-').next().unwrap_or(first)
-                            } else {
-                                first
-                            };
-                            vote.add(kind, first, 100, "字段标签")
+                    if kind == Shape::Person {
+                        for name in LATIN_NAME.find_iter(s).take(8) {
+                            vote.add(
+                                kind,
+                                name.as_str(),
+                                if nearby_id && n_names == 1 { 85 } else { 76 },
+                                "姓名组合",
+                            );
                         }
                     }
-                    for candidate in matches(kind, s, key) {
+                    let candidates = matches(kind, s, key);
+                    let has_long_code = kind == Shape::Code
+                        && candidates
+                            .iter()
+                            .any(|v| v.chars().filter(|c| digit(*c)).count() >= 5);
+                    for candidate in candidates {
                         let score = match kind {
                             Shape::Person if n_names > 1 => 55,
                             Shape::Person
@@ -363,6 +475,11 @@ impl Extraction {
                             }
                             Shape::Code
                                 if n_codes > 1
+                                    || (has_long_code
+                                        && candidate.len() == 4
+                                        && candidate
+                                            .parse::<u16>()
+                                            .is_ok_and(|n| (1900..2100).contains(&n)))
                                     || candidate.chars().filter(|c| digit(*c)).count() < 4 =>
                             {
                                 62
@@ -387,6 +504,14 @@ impl Extraction {
         self.values.contains_key(key) && self.hints.get(key).is_some_and(|h| !h.review)
     }
     pub fn merge_model(&mut self, rule: &Transform, inputs: &Inputs, obj: &Value) {
+        let obj = std::iter::once(obj)
+            .chain(
+                ["result", "data", "fields", "values", "提取结果"]
+                    .iter()
+                    .map(|&name| &obj[name]),
+            )
+            .find(|item| rule.targets.iter().any(|k| item.get(k).is_some()))
+            .unwrap_or(obj);
         for key in &rule.targets {
             let raw = &obj[key];
             let value = raw
@@ -397,10 +522,7 @@ impl Extraction {
             if !valid_value(&value) {
                 continue;
             }
-            if rule.literal
-                && (!inputs.values().flatten().any(|s| s.contains(&value))
-                    || !compatible(shape(key), &value))
-            {
+            if rule.literal && !grounded(shape(key), inputs, &value) {
                 continue;
             }
             if self.certain(key) && self.values.get(key).is_some_and(|v| v == &value) {
@@ -452,6 +574,10 @@ mod tests {
             "【许文林】（202500000012345）",
             "姓名：许文林 学号：202500000012345",
             "许文林 202500000012345 (1)",
+            "姓名许文林学号202500000012345",
+            "二班许文林202500000012345",
+            "2025-许文林-202500000012345-实验报告",
+            "许文林的作业_202500000012345",
         ] {
             let result = Extraction::local(&test_rule(), &sample(&[s]));
             assert!(
@@ -478,6 +604,23 @@ mod tests {
         );
         assert_eq!(c.values["学号"], "00001");
         assert_eq!(c.values["姓名"], "张三");
+        assert!(c.certain("学号"));
+        assert_eq!(c.hints["学号"].options, ["00001"]);
+    }
+    #[test]
+    fn distinct_attachments_and_spaced_names() {
+        let a = Extraction::local(&test_rule(), &sample(&["00001_张三", "张三 00002"]));
+        assert!(!a.certain("学号") && a.certain("姓名"));
+        assert_eq!(a.hints["学号"].options, ["00001", "00002"]);
+        let b = Extraction::local(&test_rule(), &sample(&["Lin Chen 00001234"]));
+        assert_eq!(b.values["姓名"], "Lin Chen");
+        assert!(b.certain("姓名"));
+        let c = Extraction::local(
+            &test_rule(),
+            &sample(&["姓名：李四 学号：00123 电话：13900001234"]),
+        );
+        assert_eq!(c.values["学号"], "00123");
+        assert!(c.certain("学号"));
     }
     #[test]
     fn arbitrary_template_and_labelled_text() {

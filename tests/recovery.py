@@ -1,4 +1,5 @@
 """Exercise the upgrade on disposable, fabricated data only."""
+from contextlib import closing
 import json
 import os
 import pathlib
@@ -32,7 +33,9 @@ with tempfile.TemporaryDirectory() as root:
         form=call('forms',{'title':'练习','content':'- 提交 [文件]*','output':'- 提取[提交]：学号,姓名 | 模板 {学号}_{姓名}\n- 文件：{姓名}-{学号}.{扩展名}'})['id']
         base='forms/'+form
         for name in ['许文林 202500000012345.zip','张三===123456789.pdf','王小林-001234567.pdf','刘小林_001234567.pdf','张三.zip']:
-            token=call('fill/'+form+'/unlock',{},user='')['token']
+            ticket=call('fill/'+form+'/unlock',{},user='')
+            assert ticket['aiFields']==[], 'A local template never sends any data to AI'
+            token=ticket['token']
             send(form,token,{},[('提交',name,b'file')])
         info=wait(base+'/status',lambda s:all(r['state'] in ['done','review'] for r in s['rows']))
         rows=info['rows'][::-1]
@@ -42,7 +45,7 @@ with tempfile.TemporaryDirectory() as root:
         call(routes[3],{'values':{'姓名':'郑同学','学号':'0099'}},method='PATCH')
     finally:
         stop(proc)
-    with sqlite3.connect(pathlib.Path(root,'collect.sqlite')) as db:
+    with closing(sqlite3.connect(pathlib.Path(root,'collect.sqlite'))) as db:
         db.execute("update responses set state='review',progress=90,derived='{}',evidence='{}' where seq<4")
         db.execute("update responses set derived=? where seq=2",(json.dumps({'姓名':'已有值'}),))
         db.commit()

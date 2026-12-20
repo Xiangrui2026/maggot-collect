@@ -1,4 +1,6 @@
 mod ai;
+#[cfg(test)]
+mod ai_contract;
 mod answers;
 mod archive;
 mod auth;

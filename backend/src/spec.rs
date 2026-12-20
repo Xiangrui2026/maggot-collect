@@ -42,6 +42,11 @@ pub struct Transform {
     pub prompt: String,
     pub literal: bool,
 }
+impl Transform {
+    pub fn local_only(&self) -> bool {
+        self.literal && self.prompt.starts_with("模板 ")
+    }
+}
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Group {
     pub fields: Vec<String>,
@@ -191,7 +196,12 @@ impl Plan {
     }
     pub fn disclosures(&self) -> Vec<String> {
         let mut fields = self.ai_fields().to_vec();
-        for name in self.transformations.iter().flat_map(|r| r.sources.iter()) {
+        for name in self
+            .transformations
+            .iter()
+            .filter(|r| !r.local_only())
+            .flat_map(|r| r.sources.iter())
+        {
             if !fields.contains(name) {
                 fields.push(name.clone())
             }

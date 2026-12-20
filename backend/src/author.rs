@@ -27,7 +27,7 @@ pub async fn suggest(State(s): State<App>, u: User, Json(d): Json<RequestPlan>) 
     let payload = json!({"title":d.title,"content":d.content,"output":d.output,"instruction":d.instruction,"prior_requests":d.history});
     compile(&model, payload).await
 }
-async fn compile(model: &Model, input: Value) -> Reply {
+pub(crate) async fn compile(model: &Model, input: Value) -> Reply {
     let result = model
         .send(
             include_str!("prompts/author.md"),

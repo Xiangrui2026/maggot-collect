@@ -33,13 +33,11 @@ test("publish, submit all field types from an anonymous phone, collect and downl
   await phone.getByLabel("相机").check();
   await phone.getByRole("button", { name: "加粗" }).click();
   await phone.locator(".tiptap").pressSequentially("Hello");
-  await phone
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "作品.txt",
-      mimeType: "text/plain",
-      buffer: Buffer.from("original"),
-    });
+  await phone.locator("input[type=file]").setInputFiles({
+    name: "作品.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("original"),
+  });
   await phone.getByRole("button", { name: "提交", exact: true }).click();
   await expect(phone.getByText("提交成功", { exact: true })).toBeVisible();
   await phone.close();
@@ -59,7 +57,10 @@ test("publish, submit all field types from an anonymous phone, collect and downl
   expect(entries["作品汇总.xlsx"]).toBeTruthy();
   expect(errors).toEqual([]);
 });
-test("passwordless link and filename extraction template", async ({ page }) => {
+test("recover reversed names, review conflicting IDs and package corrected values", async ({
+  page,
+  browser,
+}) => {
   await page.goto("/api/login?as_user=demo");
   await page.getByRole("button", { name: "使用模板" }).click();
   await page.getByRole("button", { name: "课程作业收集" }).click();
@@ -67,10 +68,61 @@ test("passwordless link and filename extraction template", async ({ page }) => {
   const link = await page
     .getByRole("link", { name: "打开填写页" })
     .getAttribute("href");
-  await page.context().clearCookies();
-  await page.goto(link!);
-  await expect(page.getByText("一班")).toBeVisible();
-  await expect(page.locator("#gate")).toHaveCount(0);
+  await page.getByText("管理收集器", { exact: true }).click();
+  const phone = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+  });
+  for (const names of [
+    ["许文林 000001234567890.zip"],
+    ["张三===00999.pdf", "00123_张三.pdf"],
+  ]) {
+    await phone.goto(link!);
+    await phone.getByLabel("二班").check();
+    await expect(phone.locator("#gate")).toHaveCount(0);
+    await phone.locator("input[type=file]").setInputFiles(
+      names.map((name) => ({
+        name,
+        mimeType: "application/octet-stream",
+        buffer: Buffer.from(name),
+      })),
+    );
+    await phone.getByRole("button", { name: "提交", exact: true }).click();
+    await expect(phone.getByText("提交成功", { exact: true })).toBeVisible();
+  }
+  await phone.close();
+  await page.getByTitle("刷新").click();
+  const rows = page.locator(".job");
+  await expect(rows.last()).toContainText("已完成", { timeout: 18000 });
+  await expect(rows.first()).toContainText("待核对", { timeout: 18000 });
+  await rows.last().getByRole("button").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("姓名")).toHaveValue("许文林");
+  await expect(dialog.getByLabel("学号")).toHaveValue("000001234567890");
+  await dialog.getByLabel("姓名").fill("许文琳");
+  await dialog.getByText("确认核对结果").click();
+  await expect(dialog).toHaveCount(0);
+  await rows.first().getByRole("button").click();
+  await expect(dialog.getByLabel("姓名")).toHaveValue("张三");
+  await expect(dialog.getByText("多个候选，请确认")).toBeVisible();
+  await dialog.getByRole("button", { name: "00999" }).click();
+  await expect(dialog.getByLabel("学号")).toHaveValue("00999");
+  await dialog.getByText("确认核对结果").click();
+  await page.getByText("生成最终结果", { exact: true }).click();
+  await dialog.getByText("确认生成", { exact: true }).click();
+  const downloaded = page.waitForEvent("download");
+  await page.getByText("下载压缩包", { exact: true }).click({ timeout: 18000 });
+  const file = await downloaded;
+  const entries = unzipSync(readFileSync(await file.path()));
+  expect(strFromU8(entries["二班/许文琳-000001234567890.zip"])).toBe(
+    "许文林 000001234567890.zip",
+  );
+  expect(strFromU8(entries["二班/张三-00999.pdf"])).toBe("张三===00999.pdf");
+  const sheet = unzipSync(entries["作业清单.xlsx"]);
+  const cells = strFromU8(sheet["xl/worksheets/sheet1.xml"]);
+  expect(cells).toContain("许文琳");
+  expect(cells).toContain("000001234567890");
+  expect(cells).toContain("00999");
 });
 test("mobile guide, natural language and admin access boundary", async ({
   page,
