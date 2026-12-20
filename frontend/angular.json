@@ -1,24 +1,54 @@
 {
-  "$schema":"./node_modules/@angular/cli/lib/config/schema.json",
-  "version":1,
-  "cli":{"analytics":false},
-  "projects":{"collect":{
-    "projectType":"application","root":"","sourceRoot":"src","prefix":"mc",
-    "architect":{
-      "build":{
-        "builder":"@angular/build:application",
-        "options":{
-          "outputPath":"dist/collect","index":"src/index.html","browser":"src/main.ts",
-          "tsConfig":"tsconfig.json","polyfills":["zone.js"],
-          "assets":[{"glob":"**/*","input":"public"}],"styles":["src/styles.css"]
+  "$schema": "./node_modules/@angular/cli/lib/config/schema.json",
+  "version": 1,
+  "cli": { "analytics": false },
+  "projects": {
+    "collect": {
+      "projectType": "application",
+      "root": "",
+      "sourceRoot": "src",
+      "prefix": "mc",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "outputPath": "dist/collect",
+            "index": "src/index.html",
+            "browser": "src/main.ts",
+            "tsConfig": "tsconfig.json",
+            "polyfills": ["zone.js"],
+            "assets": [{ "glob": "**/*", "input": "public" }],
+            "styles": ["src/styles.css"]
+          },
+          "configurations": {
+            "production": {
+              "optimization": {
+                "scripts": true,
+                "styles": { "minify": true, "inlineCritical": false },
+                "fonts": false
+              },
+              "budgets": [
+                {
+                  "type": "initial",
+                  "maximumWarning": "950kB",
+                  "maximumError": "1100kB"
+                }
+              ],
+              "outputHashing": "all"
+            },
+            "development": { "optimization": false, "sourceMap": true }
+          },
+          "defaultConfiguration": "production"
         },
-        "configurations":{
-          "production":{"budgets":[{"type":"initial","maximumWarning":"850kB","maximumError":"1100kB"}],"outputHashing":"all"},
-          "development":{"optimization":false,"sourceMap":true}
-        },
-        "defaultConfiguration":"production"
-      },
-      "serve":{"builder":"@angular/build:dev-server","options":{"host":"127.0.0.1","buildTarget":"collect:build:development","proxyConfig":"proxy.json"}}
+        "serve": {
+          "builder": "@angular/build:dev-server",
+          "options": {
+            "host": "127.0.0.1",
+            "buildTarget": "collect:build:development",
+            "proxyConfig": "proxy.json"
+          }
+        }
+      }
     }
-  }}
+  }
 }

@@ -1,0 +1,93 @@
+<section class="sheet" [class.compact]="compact">
+  <div class="cover">
+    <h2>{{title || '未命名收集器'}}</h2>
+    @if(blocks[0]?.markdown){
+    <div class="markdown" [innerHTML]="blocks[0].markdown!|md"></div>
+    }
+  </div>
+  <div class="fields">
+    @for(f of blocks; track $index;let i=$index){ @if(f.markdown){ @if(i!==0){
+    <div class="markdown" [innerHTML]="f.markdown|md"></div>
+    } }@else{
+    <div class="question" [class.invalid]="invalid===f.name&&issue">
+      <label class="question-title" [attr.for]="'field'+i"
+        >{{f.name}}@if(f.required){<span class="red"> *</span
+        >}@if(f.kind==='check'){<span class="hint">多选</span>}</label
+      >
+      @switch(f.kind){ @case('text'){<input
+        [id]="'field'+i"
+        [(ngModel)]="a[f.name]"
+        maxlength="1000"
+        [placeholder]="'请输入'+f.name"
+        autocomplete="off"
+      />} @case('rich'){<mc-rich
+        [label]="f.name"
+        (changed)="a[f.name]=$event"
+      />} @case('radio'){
+      <div class="options" role="radiogroup" [attr.aria-label]="f.name">
+        @for(opt of f.options;track opt){<label
+          ><input
+            type="radio"
+            [name]="'q'+i"
+            [value]="opt"
+            [(ngModel)]="a[f.name]"
+          />{{opt}}</label
+        >}
+      </div>
+      } @case('check'){
+      <div class="options">
+        @for(opt of f.options;track opt){<label
+          ><input
+            type="checkbox"
+            [checked]="a[f.name]?.includes(opt)"
+            (change)="toggle(f.name,opt)"
+          />{{opt}}</label
+        >}
+      </div>
+      } @case('file'){
+      <label
+        class="drop"
+        [class.drag]="drag===f.name"
+        (dragover)="$event.preventDefault();drag=f.name"
+        (dragleave)="drag=''"
+        (drop)="$event.preventDefault();add(f.name,$event.dataTransfer?.files||null)"
+      >
+        <input
+          #picker
+          class="visually-hidden"
+          type="file"
+          multiple
+          [id]="'field'+i"
+          [attr.aria-label]="f.name"
+          (change)="add(f.name,picker.files);picker.value=''"
+        />
+        <mc-icon name="upload" /><span><b>点击上传</b> 或拖放文件至此</span
+        ><small>单个文件最大 100 MiB</small>
+      </label>
+      @for(file of files[f.name];track $index){
+      <div class="file-row">
+        <mc-icon name="file" /><span>{{file.name}}</span
+        ><small>{{size(file.size)}}</small
+        ><button
+          type="button"
+          class="icon-btn"
+          aria-label="移除"
+          (click)="files[f.name].splice($index,1)"
+        >
+          <mc-icon name="close" />
+        </button>
+      </div>
+      } } } @if(invalid===f.name&&issue){
+      <p role="alert" class="error">{{issue}}</p>
+      }
+    </div>
+    } } @if(aiFields.length){
+    <p class="notice">
+      本收集器可能将以下字段交给 AI
+      处理：{{aiFields.join('、')}}。附件只使用文件名，不发送文件内容。
+    </p>
+    } @if(preview){<button type="button" class="primary wide" disabled>
+      提交</button
+    >}
+  </div>
+</section>

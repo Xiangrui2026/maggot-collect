@@ -1,0 +1,265 @@
+<main
+  class="page builder"
+  [class.mobile-preview]="mobile"
+  (click)="popup!=='ai'&&(popup='')"
+>
+  <div class="titlebar">
+    <div class="row">
+      <h1>新建收集器</h1>
+      @if(saved){<span class="saved"><mc-icon name="check" /> 草稿已保存</span>}
+    </div>
+    <div class="actions">
+      <div class="relative" (click)="$event.stopPropagation()">
+        <button class="secondary" (click)="pop('sample')">
+          <mc-icon name="layers" />使用模板<mc-icon class="small" name="down" />
+        </button>
+        @if(popup==='sample'){
+        <div class="popup right">
+          @for(t of templates;track t.title){<button (click)="select($index)">
+            {{t.title}}</button
+          >}
+        </div>
+        }
+      </div>
+      <button
+        class="primary"
+        [disabled]="busy||!site.loaded()"
+        (click)="publish()"
+      >
+        <mc-icon name="send" />{{busy?'正在发布…':'发布收集器'}}
+      </button>
+    </div>
+  </div>
+  <div class="small-tabs">
+    <button [class.selected]="!mobile" (click)="mobile=false">编辑内容</button
+    ><button [class.selected]="mobile" (click)="mobile=true">实时预览</button>
+  </div>
+  @if(notice){
+  <p class="error banner" role="alert">{{notice}}</p>
+  }
+  <div class="workbench">
+    <section class="card composer">
+      <div class="bar">
+        <h2><mc-icon name="edit" />编辑内容</h2>
+        <button class="ai-btn" (click)="$event.stopPropagation();pop('ai')">
+          <mc-icon name="spark" />AI 智能编排
+        </button>
+      </div>
+      <div class="formbody">
+        <div class="control">
+          <label for="title">收集标题</label>
+          <input
+            id="title"
+            maxlength="80"
+            [(ngModel)]="d.title"
+            (ngModelChange)="changed()"
+            placeholder="为收集器起个名字"
+          />
+        </div>
+        <div class="control">
+          <div class="labelbar">
+            <label for="content">收集内容 <small>Markdown</small></label>
+            <div class="relative" (click)="$event.stopPropagation()">
+              <button class="text-btn" (click)="pop('types')">
+                <mc-icon name="plus" />插入字段
+              </button>
+              @if(popup==='types'){
+              <div class="popup right">
+                @for(t of types;track t[0]){<button
+                  (click)="contentBox.add(t[1]);popup=''"
+                >
+                  {{t[0]}}</button
+                >}
+              </div>
+              }
+            </div>
+          </div>
+          <mc-code
+            #contentBox
+            class="contentbox"
+            field="content"
+            label="收集内容"
+            hint="输入说明，或点击「插入字段」"
+            [(value)]="d.content"
+            (valueChange)="changed()"
+          />
+        </div>
+        <div class="control">
+          <div class="labelbar">
+            <label for="output">输出内容 <small>Markdown</small></label>
+            <div class="relative" (click)="$event.stopPropagation()">
+              <button class="text-btn" (click)="pop('rules')">
+                <mc-icon name="plus" />插入规则
+              </button>
+              @if(popup==='rules'){
+              <div class="popup right above">
+                @for(t of rules;track t[0]){<button
+                  (click)="outputBox.add(t[1]);popup=''"
+                >
+                  {{t[0]}}</button
+                >}
+              </div>
+              }
+            </div>
+          </div>
+          <mc-code
+            #outputBox
+            class="outputbox"
+            field="output"
+            label="输出内容"
+            hint="留空将生成默认的 Excel 汇总与附件目录"
+            [(value)]="d.output"
+            (valueChange)="changed()"
+          />
+          <div class="help-row">
+            <a routerLink="/docs"
+              ><mc-icon name="book" />查看字段语法与输出规则<mc-icon
+                name="right"
+            /></a>
+          </div>
+        </div>
+        <div class="control">
+          <label for="password">填写密码</label>
+          <div class="password">
+            <mc-icon name="lock" /><input
+              [type]="show?'text':'password'"
+              id="password"
+              autocomplete="new-password"
+              [(ngModel)]="password"
+              placeholder="设置填写密码，至少 4 个字符"
+              maxlength="128"
+            /><button
+              class="icon-btn"
+              (click)="show=!show"
+              [attr.aria-label]="show?'隐藏密码':'显示密码'"
+            >
+              <mc-icon name="eye" />
+            </button>
+          </div>
+        </div>
+        @if(error){
+        <p role="alert" class="error">{{error}}</p>
+        } @if(!error&&needsAI&&!site.profile().ai){
+        <p class="notice">
+          整站 AI 尚未配置。涉及 AI
+          的字段需要人工核对，智能汇总需等管理员配置后才能生成。
+        </p>
+        }
+      </div>
+    </section>
+    <section class="preview card">
+      <div class="bar">
+        <h2><mc-icon name="eye" />实时预览</h2>
+        <div class="segments">
+          <button [class.selected]="pane==='form'" (click)="pane='form'">
+            填写页</button
+          ><button [class.selected]="pane==='out'" (click)="pane='out'">
+            结果包
+          </button>
+        </div>
+      </div>
+      @if(error){
+      <div class="error preview-error">{{error}}</div>
+      } @if(plan;as p){ @if(pane==='form'){
+      <div class="preview-body">
+        <mc-fields [title]="d.title" [blocks]="p.blocks" [preview]="true" />
+      </div>
+      }@else{
+      <div class="tree">
+        <div class="package">
+          <mc-icon name="box" />
+          <h3>{{d.title||'收集结果'}}.zip</h3>
+        </div>
+        @for(item of out;track $index){
+        <div class="path">
+          <mc-icon [name]="item.icon" />
+          <div><b>{{item.path}}</b><small>{{item.desc}}</small></div>
+        </div>
+        }
+        <p class="tip">
+          生成时会替换花括号中的变量。同名文件自动编号，不覆盖原件。
+        </p>
+      </div>
+      } }@else if(!error){
+      <p class="muted pad">正在解析…</p>
+      }
+    </section>
+  </div>
+</main>
+
+@if(popup==='ai'){
+<div class="scrim">
+  <section
+    class="modal"
+    role="dialog"
+    aria-modal="true"
+    aria-label="AI 智能编排"
+  >
+    <div class="row between">
+      <h2><mc-icon name="spark" />AI 智能编排</h2>
+      <button class="icon-btn" aria-label="关闭" (click)="popup=''">
+        <mc-icon name="close" />
+      </button>
+    </div>
+    <p class="muted">
+      写下希望收集的内容或整理方式，AI 会生成可修改的
+      Markdown。只发送当前标题、两段 Markdown 和编排要求。
+    </p>
+    <textarea
+      rows="5"
+      [(ngModel)]="instruction"
+      maxlength="2000"
+      placeholder="从文件名里提取姓名和学号，重命名为姓名-学号。把每个人的简历和作品打成一个包，再按班级归档。"
+    ></textarea>
+    @if(!site.profile().ai){
+    <div class="notice">
+      整站 AI
+      尚未配置。可先使用模板和手写规则。@if(site.profile().user?.admin){<a
+        routerLink="/settings"
+        >前往配置</a
+      >}
+    </div>
+    } @if(suggestion;as v){
+    <h3>{{v.title}}</h3>
+    <pre>{{v.content}}</pre>
+    <pre>{{v.output}}</pre>
+    @if(v.fields.length){
+    <p class="notice">涉及自动处理的字段：{{v.fields.join('、')}}</p>
+    }} @if(aiError){
+    <p class="error">{{aiError}}</p>
+    }
+    <div class="actions end">
+      <button
+        [class]="suggestion?'secondary':'primary'"
+        (click)="suggest()"
+        [disabled]="generating||!instruction.trim()||!site.profile().ai"
+      >
+        {{generating?'编排中…':suggestion?'重新生成':'生成方案'}}</button
+      >@if(suggestion){<button class="primary" (click)="use()">应用方案</button
+      >}
+    </div>
+  </section>
+</div>
+} @if(published){
+<div class="scrim">
+  <section class="modal" role="dialog" aria-modal="true" aria-label="发布成功">
+    <div class="done"><mc-icon name="check" /></div>
+    <h2>收集器已发布</h2>
+    <p>将填写链接和密码分别发给填写者。密码不会在管理页显示。</p>
+    <div class="copy">
+      <input readonly [value]="link" /><button
+        class="primary"
+        (click)="site.copy(link)"
+      >
+        <mc-icon name="copy" />复制链接
+      </button>
+    </div>
+    <div class="actions end">
+      <a class="secondary" [href]="link" target="_blank">打开填写页</a
+      ><a class="primary" [routerLink]="['/manage',published]"
+        >管理收集器<mc-icon name="next"
+      /></a>
+    </div>
+  </section>
+</div>
+}

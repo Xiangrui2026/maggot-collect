@@ -1,6 +1,24 @@
-import { Component } from '@angular/core';
-import { bootstrapApplication } from '@angular/platform-browser';
-
-@Component({selector:'mc-root', template:'<h1>Maggot Collect</h1>'})
-class App {}
-bootstrapApplication(App).catch(console.error);
+import { bootstrapApplication } from "@angular/platform-browser";
+import { provideZoneChangeDetection } from "@angular/core";
+import { provideRouter, withInMemoryScrolling } from "@angular/router";
+import { App } from "./app";
+import { EditorPage } from "./editor";
+bootstrapApplication(App, {
+  providers: [
+    provideZoneChangeDetection(),
+    provideRouter(
+      [
+        { path: "", component: EditorPage },
+        {
+          path: "f/:id",
+          loadComponent: () => import("./fill").then((m) => m.Fill),
+        },
+        { path: "**", redirectTo: "" },
+      ],
+      withInMemoryScrolling({
+        scrollPositionRestoration: "enabled",
+        anchorScrolling: "enabled",
+      }),
+    ),
+  ],
+}).catch(console.error);
