@@ -1,5 +1,6 @@
 mod ai;
 mod auth;
+mod author;
 mod error;
 mod forms;
 mod spec;
@@ -99,6 +100,10 @@ fn router(s: App, web: &Path) -> Router {
         .route("/callback", get(auth::callback))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
+        .route(
+            "/suggest",
+            post(author::suggest).layer(DefaultBodyLimit::max(96 * 1024)),
+        )
         .route(
             "/preview",
             post(spec::preview).layer(DefaultBodyLimit::max(96 * 1024)),

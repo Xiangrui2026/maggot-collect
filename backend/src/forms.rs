@@ -231,6 +231,6 @@ pub async fn unlock(
     .await?;
     check(res.rows_affected() == 1, "收集器状态已变更，请刷新")?;
     Ok(Json(
-        json!({"token":token,"blocks":plan.blocks,"aiFields":plan.ai_fields()}),
+        json!({"token":token,"blocks":plan.blocks,"aiFields":plan.disclosures()}),
     ))
 }

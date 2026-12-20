@@ -35,8 +35,25 @@ pub struct Summary {
     pub columns: Vec<String>,
     pub prompt: String,
 }
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Transform {
+    pub sources: Vec<String>,
+    pub targets: Vec<String>,
+    pub prompt: String,
+    pub literal: bool,
+}
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Group {
+    pub fields: Vec<String>,
+    pub path: String,
+    pub combined: bool,
+}
 #[derive(Serialize, Deserialize, Default, Debug)]
 pub struct Plan {
+    #[serde(default)]
+    pub transformations: Vec<Transform>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
     pub blocks: Vec<Block>,
     pub tables: Vec<Table>,
     pub files: BTreeMap<String, String>,
@@ -169,6 +186,65 @@ impl Plan {
     pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields().find(|f| f.name == key)
     }
+    pub fn targets(&self) -> impl Iterator<Item = &String> {
+        self.transformations.iter().flat_map(|r| r.targets.iter())
+    }
+    pub fn disclosures(&self) -> Vec<String> {
+        let mut fields = self.ai_fields().to_vec();
+        for name in self.transformations.iter().flat_map(|r| r.sources.iter()) {
+            if !fields.contains(name) {
+                fields.push(name.clone())
+            }
+        }
+        fields
+    }
+    fn transform(&mut self, k: &str, v: &str) -> Result<()> {
+        let (kind, list) = k
+            .trim_end_matches(']')
+            .split_once('[')
+            .ok_or_else(|| Error::bad("请在方括号内写入来源字段"))?;
+        let literal = kind == "提取";
+        check(
+            self.transformations.len() < 4 && k.ends_with(']'),
+            "最多设置 4 条提取或派生规则",
+        )?;
+        let sources = self.columns(list, false)?;
+        check(
+            sources.iter().all(|x| self.field(x).is_some()),
+            "来源须为填写页上的字段",
+        )?;
+        let (names, prompt) = v
+            .split_once('|')
+            .ok_or_else(|| Error::bad("请使用 新列名,新列名 | 处理要求"))?;
+        let targets = names
+            .split([',', '，'])
+            .map(|s| s.trim().to_owned())
+            .collect::<Vec<_>>();
+        check(
+            unique(&targets)
+                && targets.len() <= 8
+                && !prompt.trim().is_empty()
+                && prompt.chars().count() <= 500,
+            "每条规则最多 8 个不同的新列名和 500 字说明",
+        )?;
+        for target in &targets {
+            let parsed =
+                field(&format!("{target} [文本]"))?.ok_or_else(|| Error::bad("请检查新列名"))?;
+            check(
+                parsed.name == *target
+                    && self.field(target).is_none()
+                    && !self.targets().any(|x| x == target),
+                format!("新增列「{target}」无效或重名"),
+            )?;
+        }
+        self.transformations.push(Transform {
+            sources,
+            targets,
+            prompt: prompt.trim().into(),
+            literal,
+        });
+        Ok(())
+    }
     fn columns(&self, list: &str, ai: bool) -> Result<Vec<String>> {
         let values = list
             .split([',', '，'])
@@ -176,7 +252,7 @@ impl Plan {
             .collect::<Vec<_>>();
         check(unique(&values), "列名不能重复")?;
         for name in &values {
-            if !ai && META.contains(&name.as_str()) {
+            if (!ai && META.contains(&name.as_str())) || self.targets().any(|x| x == name) {
                 continue;
             }
             let f = self
@@ -210,6 +286,7 @@ impl Plan {
                 !before.contains('}')
                     && (key == "编号"
                         || key == "提交时间"
+                        || self.targets().any(|x| x == key)
                         || (file && FILE_NAMES.contains(&key))
                         || self
                             .field(key)
@@ -250,6 +327,7 @@ impl Plan {
                         .into_iter()
                         .map(str::to_owned)
                         .chain(self.fields().map(|f| f.name.clone()))
+                        .chain(self.targets().cloned())
                         .collect(),
                 };
                 self.tables.push(Table {
@@ -289,6 +367,27 @@ impl Plan {
                 )?;
                 self.report = Some(v.into())
             }
+            k if k.starts_with("提取[") || k.starts_with("派生[") => self.transform(k, v)?,
+            k if k.starts_with("分包[") || k.starts_with("合包[") => {
+                self.template(v, false)?;
+                let fields =
+                    self.columns(k.split_once('[').unwrap().1.trim_end_matches(']'), false)?;
+                check(
+                    k.ends_with(']') && v.ends_with(".zip") && self.groups.len() < 8,
+                    "最多设置 8 条指定字段的 .zip 规则",
+                )?;
+                for field in &fields {
+                    check(
+                        !self.groups.iter().any(|g| g.fields.contains(field)),
+                        format!("「{field}」已被分到其他包，请勿重复"),
+                    )?;
+                }
+                self.groups.push(Group {
+                    fields,
+                    path: v.into(),
+                    combined: k.starts_with("合包"),
+                });
+            }
             "分包" => {
                 self.template(v, false)?;
                 check(
@@ -323,13 +422,24 @@ impl Plan {
             blocks: blocks(content)?,
             ..Default::default()
         };
-        for (i, line) in output.lines().map(str::trim).enumerate() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
+        // Resolve derived columns first, independently of the Markdown list order.
+        for first in [true, false] {
+            for (i, line) in output.lines().map(str::trim).enumerate() {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let rule = bullet(line).unwrap_or(line);
+                if first != (rule.starts_with("提取[") || rule.starts_with("派生[")) {
+                    continue;
+                }
+                p.rule(rule)
+                    .map_err(|e| Error::bad(format!("输出内容第 {} 行 · {}", i + 1, e.1)))?;
             }
-            p.rule(bullet(line).unwrap_or(line))
-                .map_err(|e| Error::bad(format!("输出内容第 {} 行 · {}", i + 1, e.1)))?;
         }
+        check(
+            p.groups.is_empty() || p.bundle.is_none(),
+            "请选择整份分包或指定字段打包，不能同时使用",
+        )?;
         let has_files = p.fields().any(|f| f.kind == Kind::File);
         check(
             has_files || p.files.is_empty(),
@@ -374,6 +484,16 @@ mod tests {
         assert_eq!(p.tables[0].columns, ["编号", "姓名"]);
         assert_eq!(p.ai_fields(), ["方向", "说明"]);
         assert!(p.report.is_some());
+    }
+    #[test]
+    fn compiled_program_supports_unrelated_fields_and_cross_submission_groups() {
+        let p=Plan::parse(CONTENT,"- 文件：{项目}/{版本}-{原名}\n- 合包[说明,作品]：{类别}.zip\n- 提取[作品]：项目,版本 | 读取原名\n- 派生[说明,方向]：类别 | 归类").unwrap();
+        assert_eq!(p.targets().count(), 3);
+        assert!(p.groups[0].combined);
+        assert_eq!(p.disclosures(), ["作品", "说明", "方向"]);
+        assert_eq!(p.tables[0].columns.last().unwrap(), "类别");
+        assert!(Plan::parse(CONTENT, "- 提取[作品]：姓名 | 重名").is_err());
+        assert!(Plan::parse(CONTENT, "- 分包[说明,作品]：a.zip\n- 合包[作品]：b.zip").is_err());
     }
     #[test]
     fn rejects_ambiguous_rules() {
