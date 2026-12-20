@@ -14,7 +14,9 @@
         >{{f.name}}@if(f.required){<span class="red"> *</span
         >}@if(f.kind==='check'){<span class="hint">多选</span>}</label
       >
-      @switch(f.kind){ @case('text'){<input
+      @if(f.hint){
+      <p class="tip field-hint">{{f.hint}}</p>
+      } @switch(f.kind){ @case('text'){<input
         [id]="'field'+i"
         [(ngModel)]="a[f.name]"
         maxlength="1000"

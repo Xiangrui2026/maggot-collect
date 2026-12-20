@@ -44,7 +44,10 @@
     <section class="card composer">
       <div class="bar">
         <h2><mc-icon name="edit" />编辑内容</h2>
-        <button class="ai-btn" (click)="$event.stopPropagation();pop('ai')">
+        <button
+          class="ai-btn"
+          (click)="$event.stopPropagation();aiStart(false)"
+        >
           <mc-icon name="spark" />AI 智能编排
         </button>
       </div>
@@ -149,8 +152,7 @@
         </p>
         } @if(!error&&needsAI&&!site.profile().ai){
         <p class="notice">
-          整站 AI 尚未配置。涉及 AI
-          的字段需要人工核对，智能汇总需等管理员配置后才能生成。
+          整站 AI 尚未配置。涉及 AI 的字段可手动核对，打包时会跳过智能汇总。
         </p>
         }
       </div>
@@ -221,10 +223,18 @@
       </button>
     </div>
     <p class="muted">
-      写下需求，或直接让 AI
-      整理编辑区里的文字。只发送当前方案、近期要求和本次指令，不发送密码或已提交的答卷。
+      {{suggestion?'继续修改上面的方案，AI
+      会参考近期要求。':includeDraft?'根据编辑区的标题、收集内容和输出规则编排。':'从空白表单开始，只发送本次要求。'}}不会发送密码或已提交的答卷。
     </p>
-    @if(history.length){
+    @if(!suggestion){
+    <label class="checkbox"
+      ><input
+        type="checkbox"
+        [(ngModel)]="includeDraft"
+        [disabled]="generating"
+      />基于当前草稿修改</label
+    >
+    } @if(history.length){
     <div class="chat-history">
       @for(item of history;track $index){
       <p>{{item}}</p>
@@ -248,7 +258,7 @@
       [rows]="suggestion?3:5"
       [(ngModel)]="instruction"
       maxlength="2000"
-      placeholder="从文件名里提取姓名和学号，重命名为姓名-学号。把每个人的简历和作品打成一个包，再按班级归档。"
+      [placeholder]="suggestion?'继续补充或修改要求…':includeDraft?'可直接生成方案，或补充修改要求…':'例如，收集姓名、学号和四份作业。姓名、学号可留空，从文件名补齐，按作业类型归档。'"
     ></textarea>
     @if(!site.profile().ai){
     <div class="notice">
@@ -259,7 +269,7 @@
       >}
     </div>
     } @if(aiError){
-    <p class="error">{{aiError}}</p>
+    <p class="error" role="alert">{{aiError}}</p>
     }
     <div class="actions end">
       @if(suggestion){<button
@@ -271,8 +281,8 @@
       >}
       <button
         [class]="suggestion?'secondary':'primary'"
-        (click)="aiStart();suggest()"
-        [disabled]="generating||!site.profile().ai||(!!suggestion&&!instruction.trim())"
+        (click)="suggest()"
+        [disabled]="generating||!site.profile().ai||((!!suggestion||!includeDraft||!(d.content.trim()||d.output.trim()))&&!instruction.trim())"
       >
         {{generating?'编排中…':suggestion?'继续修改':'生成方案'}}</button
       >@if(suggestion){<button

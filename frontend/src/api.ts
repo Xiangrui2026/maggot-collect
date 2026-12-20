@@ -8,6 +8,7 @@ export type Block = {
   kind: "text" | "radio" | "check" | "rich" | "file";
   options: string[];
   required: boolean;
+  hint?: string;
 };
 export type Plan = {
   blocks: Block[];

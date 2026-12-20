@@ -276,7 +276,8 @@ mc-code {
   gap: 9px;
   min-width: 0;
 }
-.question-title {
+.question-title,
+.field-hint {
   overflow-wrap: anywhere;
 }
 .hint {

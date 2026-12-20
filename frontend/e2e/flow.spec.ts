@@ -113,7 +113,9 @@ test("recover reversed names, review conflicting IDs and package corrected value
   const layout = dialog.getByLabel("本次打包规则");
   await expect(layout).toHaveValue(/作业清单.xlsx/);
   expect(await layout.inputValue()).not.toContain("提取");
-  await layout.fill((await layout.inputValue()).replace("作业清单.xlsx","核对清单.xlsx"));
+  await layout.fill(
+    (await layout.inputValue()).replace("作业清单.xlsx", "核对清单.xlsx"),
+  );
   await dialog.getByText("确认生成", { exact: true }).click();
   const downloaded = page.waitForEvent("download");
   await page.getByText("下载压缩包", { exact: true }).click({ timeout: 18000 });
@@ -133,6 +135,56 @@ test("recover reversed names, review conflicting IDs and package corrected value
   await dialog.getByText("确认核对结果").click();
   await expect(page.getByText("下载旧版压缩包")).toBeVisible();
 });
+test("a fresh AI brief excludes the sample and renders optional inputs with file hints", async ({
+  page,
+}) => {
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), ai: true },
+    });
+  });
+  const requests: Record<string, unknown>[] = [];
+  await page.route("**/api/suggest", async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({
+      json: {
+        title: "材料归档",
+        content:
+          "- 姓名 [文本]（选填）\n- 学号 [文本](可选)\n- ProblemI [文件]*\n- ProblemII [文件]*\n- Word [文件]* 上传编辑版\n- PDF [文件]* 请上传最终版",
+        output:
+          "- 提取[姓名,学号,ProblemI,ProblemII,Word,PDF]：Name,ID | 识别姓名学号\n- 文件：{字段}/{ID} {Name}.{扩展名}",
+        fields: [],
+        explanation: "按材料类型归档",
+      },
+    });
+  });
+  await page.goto("/api/login?as_user=demo");
+  await page.locator("#password").fill("excluded-password");
+  await page.getByRole("button", { name: "AI 智能编排" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("基于当前草稿修改")).not.toBeChecked();
+  await dialog
+    .getByLabel("编排要求")
+    .fill("两个选填文本，四个文件字段，按类型归档");
+  await dialog.getByText("生成方案", { exact: true }).click();
+  await dialog.getByText("应用方案", { exact: true }).click();
+  expect(requests[0]).toEqual({
+    title: "",
+    content: "",
+    output: "",
+    instruction: "两个选填文本，四个文件字段，按类型归档",
+    history: [],
+  });
+  await expect(page.locator(".sheet .question")).toHaveCount(6);
+  await expect(page.locator(".sheet input[type=file]")).toHaveCount(4);
+  await expect(page.locator(".sheet .question-title .red")).toHaveCount(4);
+  await expect(page.locator(".sheet")).toContainText("请上传最终版");
+  await page.getByRole("button", { name: "AI 智能编排" }).click();
+  await expect(dialog.getByLabel("基于当前草稿修改")).toBeChecked();
+});
+
 test("mobile guide, natural language and admin access boundary", async ({
   page,
 }) => {

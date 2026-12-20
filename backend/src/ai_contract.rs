@@ -57,6 +57,43 @@ async fn assistant_validates_streamed_program() {
 }
 
 #[tokio::test]
+async fn optional_inputs_and_independent_uploads_round_trip_through_markdown() {
+    let draft = json!({
+        "title":"提交材料",
+        "blocks":[
+            {"markdown":"可填写信息，也可从文件名中识别。"},
+            {"name":"姓名","kind":"text","required":false,"hint":"与文件名一致时可留空"},
+            {"name":"学号","kind":"text","required":false},
+            {"name":"ProblemI","kind":"file","required":true},
+            {"name":"ProblemII","kind":"file","required":true},
+            {"name":"Word","kind":"file","required":true,"hint":"上传编辑版"},
+            {"name":"PDF","kind":"file","required":true,"hint":"上传最终版"}
+        ],
+        "output":["- 提取[姓名,学号,ProblemI,ProblemII,Word,PDF]：Name,ID | 综合识别姓名和学号","- 文件：{字段}/{ID} {Name}.{扩展名}"]
+    });
+    let (model, _rx) = fixture(draft.to_string(), false).await;
+    let result = author::compile(
+        &model,
+        json!({"instruction":"两个可选文本和四个文件，按类别归档"}),
+    )
+    .await
+    .unwrap()
+    .0;
+    let plan = Plan::parse(
+        result["content"].as_str().unwrap(),
+        result["output"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.fields().map(|f| f.required).collect::<Vec<_>>(),
+        [false, false, true, true, true, true]
+    );
+    assert_eq!(plan.field("PDF").unwrap().hint, "上传最终版");
+    assert_eq!(plan.transformations[0].sources.len(), 6);
+    assert_eq!(plan.files[""], "{字段}/{ID} {Name}.{扩展名}");
+}
+
+#[tokio::test]
 async fn partial_response_cannot_erase_local_or_invent_literal_values() {
     let p = Plan::parse(
         "- 材料 [文件]*",

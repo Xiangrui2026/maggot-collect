@@ -136,12 +136,13 @@ export class EditorPage implements OnInit, OnDestroy {
   suggestion?: Draft & { fields: string[]; explanation: string };
   history: string[] = [];
   previous?: Draft;
-  aiStart() {
+  includeDraft = false;
+  aiStart(fromEditor = true) {
     this.popup = "ai";
     this.aiError = "";
-    if (!this.suggestion && !this.instruction.trim())
-      this.instruction =
-        "请根据收集内容和输出内容里的描述整理表单，保留给填写者的说明，检查打包和汇总要求。";
+    if (!this.suggestion && !this.instruction.trim()) {
+      this.includeDraft = fromEditor || this.saved;
+    }
   }
   resetChat() {
     this.history = [];
@@ -175,6 +176,8 @@ export class EditorPage implements OnInit, OnDestroy {
       this.notice = "IAM 登录未完成，请重新登录。";
     if (this.route.snapshot.queryParamMap.has("ai")) {
       this.aiStart();
+      this.includeDraft = sessionStorage.getItem("mc-ai-draft") !== "0";
+      sessionStorage.removeItem("mc-ai-draft");
       this.instruction =
         sessionStorage.getItem("mc-ai-intent") || this.instruction;
       sessionStorage.removeItem("mc-ai-intent");
@@ -327,14 +330,18 @@ export class EditorPage implements OnInit, OnDestroy {
     if (!this.site.profile().user) {
       this.persist();
       sessionStorage.setItem("mc-ai-intent", this.instruction);
+      sessionStorage.setItem("mc-ai-draft", this.includeDraft ? "1" : "0");
       login("/?ai=1");
       return;
     }
     this.generating = true;
     this.aiError = "";
     try {
-      const { title, content, output } = this.suggestion || this.d;
-      const request = this.instruction.trim();
+      const { title, content, output } =
+        this.suggestion || (this.includeDraft ? this.d : blank);
+      const request =
+        this.instruction.trim() ||
+        "请根据收集内容和输出内容里的描述整理表单，保留给填写者的说明，检查打包和汇总要求。";
       this.suggestion = await call("suggest", {
         title,
         content,

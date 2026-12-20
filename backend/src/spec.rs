@@ -6,18 +6,32 @@ use std::collections::{BTreeMap, HashSet};
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    #[serde(alias = "文本", alias = "文本框")]
     Text,
+    #[serde(alias = "富文本", alias = "textarea")]
     Rich,
+    #[serde(alias = "单选")]
     Radio,
+    #[serde(alias = "多选", alias = "checkbox")]
     Check,
+    #[serde(alias = "文件", alias = "文件上传")]
     File,
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Field {
+    #[serde(alias = "type")]
     pub kind: Kind,
     pub name: String,
+    #[serde(default)]
     pub required: bool,
+    #[serde(default)]
     pub options: Vec<String>,
+    #[serde(
+        default,
+        alias = "description",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub hint: String,
 }
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(untagged)]
@@ -77,18 +91,62 @@ const FILE_NAMES: [&str; 4] = ["原名", "文件名", "扩展名", "字段"];
 fn unique(items: &[String]) -> bool {
     items.iter().collect::<HashSet<_>>().len() == items.len()
 }
+fn requirement(note: &str) -> (Option<bool>, &str) {
+    let note = note.trim_start_matches([':', '：']).trim_start();
+    for (tag, required) in [
+        ("非必填", false),
+        ("选填", false),
+        ("可选", false),
+        ("不必填", false),
+        ("必填", true),
+        ("必选", true),
+        ("optional", false),
+        ("required", true),
+    ] {
+        for (left, right) in [("（", "）"), ("(", ")"), ("[", "]"), ("", "")] {
+            let Some(after) = note.strip_prefix(left) else {
+                continue;
+            };
+            let Some(word) = after.get(..tag.len()) else {
+                continue;
+            };
+            if !word.eq_ignore_ascii_case(tag) {
+                continue;
+            }
+            let Some(tail) = after[word.len()..].strip_prefix(right) else {
+                continue;
+            };
+            if left.is_empty()
+                && !tail.is_empty()
+                && !tail.starts_with(|c: char| c.is_whitespace() || "，,：:。；;|".contains(c))
+            {
+                continue;
+            }
+            return (
+                Some(required),
+                tail.trim_start_matches(|c: char| c.is_whitespace() || "，,：:。；;|".contains(c)),
+            );
+        }
+    }
+    (None, note)
+}
 fn field(line: &str) -> Result<Option<Field>> {
     let Some((name, tail)) = line.split_once('[') else {
         return Ok(None);
     };
-    if tail.contains("](") {
+    // A Markdown link is prose. An adjacent "(选填)" after a field type
+    // is a requirement marker and must not hide the entire field.
+    if let Some((_, rest)) = tail.split_once(']')
+        && rest.starts_with('(')
+        && (name.trim().is_empty() || requirement(rest).0.is_none())
+    {
         return Ok(None);
     }
     let (kind, rest) = tail
         .split_once(']')
         .ok_or_else(|| Error::bad("字段类型缺少 ]"))?;
     let name = name.trim();
-    let required = name.ends_with('*') || rest.trim_start().starts_with('*');
+    let starred = name.ends_with('*') || rest.trim_start().starts_with('*');
     let name = name.trim_end_matches('*').trim();
     check(
         !name.is_empty()
@@ -117,7 +175,19 @@ fn field(line: &str) -> Result<Option<Field>> {
         .trim()
         .trim_start_matches([':', '：'])
         .trim();
-    let options = if matches!(kind, Kind::Check | Kind::Radio) {
+    let choice = matches!(kind, Kind::Check | Kind::Radio);
+    let (flag, rest) = if choice {
+        (None, rest)
+    } else {
+        requirement(rest)
+    };
+    check(
+        !(starred && flag == Some(false)),
+        format!("「{name}」同时标了必填和选填，请保留一种"),
+    )?;
+    let required = starred || flag == Some(true);
+    let mut hint = String::new();
+    let options = if choice {
         let items = rest
             .split('|')
             .map(|v| v.trim().to_owned())
@@ -132,7 +202,14 @@ fn field(line: &str) -> Result<Option<Field>> {
         )?;
         items
     } else {
-        check(rest.is_empty(), "只有选择题可设置选项")?;
+        // An explanatory suffix is visible plain text, never an option list
+        // or an executable constraint on file type or size.
+        let note = rest.trim_start_matches('|').trim();
+        check(
+            note.chars().count() <= 500 && !note.chars().any(char::is_control),
+            format!("「{name}」的字段说明请限制在一行 500 字以内"),
+        )?;
+        hint = note.to_owned();
         vec![]
     };
     Ok(Some(Field {
@@ -140,6 +217,7 @@ fn field(line: &str) -> Result<Option<Field>> {
         name: name.into(),
         required,
         options,
+        hint,
     }))
 }
 
@@ -178,8 +256,14 @@ fn blocks(src: &str) -> Result<Vec<Block>> {
     };
     for (i, line) in src.lines().enumerate() {
         if let Some(item) = bullet(line.trim())
-            && let Some(f) =
-                field(item).map_err(|e| Error::bad(format!("收集内容第 {} 行 · {}", i + 1, e.1)))?
+            && let Some(f) = field(item).map_err(|e| {
+                Error::bad(format!(
+                    "收集内容第 {} 行「{}」· {}",
+                    i + 1,
+                    item.chars().take(80).collect::<String>(),
+                    e.1
+                ))
+            })?
         {
             flush(&mut out, &mut md);
             check(
@@ -460,8 +544,14 @@ impl Plan {
                 if first != (rule.starts_with("提取[") || rule.starts_with("派生[")) {
                     continue;
                 }
-                p.rule(rule)
-                    .map_err(|e| Error::bad(format!("输出内容第 {} 行 · {}", i + 1, e.1)))?;
+                p.rule(rule).map_err(|e| {
+                    Error::bad(format!(
+                        "输出内容第 {} 行「{}」· {}",
+                        i + 1,
+                        rule.chars().take(80).collect::<String>(),
+                        e.1
+                    ))
+                })?;
             }
         }
         p.finalize()
@@ -532,6 +622,20 @@ pub async fn preview(Json(d): Json<Draft>) -> Result<Json<Plan>> {
 mod tests {
     use super::*;
     const CONTENT: &str = "## 报名\n- 姓名 [文本]*\n- 方向 [单选] 甲 | 乙\n- 爱好 [多选] 一 | 二\n- 说明 [富文本]\n- 作品 [文件]";
+    #[test]
+    fn notes_are_not_choice_options_or_links() {
+        let src = "- 姓名 [文本]（非必填）\n- 学号 [文本](可选)\n- Word [文件]* 请上传文档\n- PDF [文件] 必填：提交最终版\n- 简介 [富文本] 选填，最多一段\n- [附录](https://example.org)";
+        let p = Plan::parse(src, "").unwrap();
+        assert_eq!(p.fields().count(), 5);
+        assert!(!p.field("姓名").unwrap().required);
+        assert!(!p.field("学号").unwrap().required);
+        assert_eq!(p.field("Word").unwrap().hint, "请上传文档");
+        assert!(p.field("PDF").unwrap().required);
+        assert_eq!(p.field("简介").unwrap().hint, "最多一段");
+        assert!(p.fields().all(|f| f.options.is_empty()));
+        assert!(Plan::parse("- 项 [文件]* (可选)", "").is_err());
+        assert!(Plan::parse("- 组 [单选] A", "").is_err());
+    }
     #[test]
     fn builds_complete_plan() {
         let p=Plan::parse(CONTENT,"- 表格：名单.csv | 编号,姓名\n- 文件[作品]：{方向}/{原名}\n- 分包：{姓名}.zip\n- 智能汇总：方向,说明 | 归纳").unwrap();

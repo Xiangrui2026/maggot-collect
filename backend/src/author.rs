@@ -113,29 +113,132 @@ pub fn object(s: &str) -> Result<Value> {
     serde_json::from_str(s.trim().trim_end_matches("```").trim())
         .map_err(|_| Error::bad("模型没有返回可验证的结构，请缩小要求后重试"))
 }
+// Keep the model out of Markdown field syntax. Build it here, then pass it
+// through the same parser as a hand-built draft before it reaches the editor.
+fn render_blocks(blocks: &[spec::Block]) -> Result<String> {
+    use spec::{Block, Kind};
+    let mut lines = Vec::new();
+    for block in blocks {
+        let f = match block {
+            Block::Markdown { markdown } => {
+                lines.push(markdown.trim().to_owned());
+                continue;
+            }
+            Block::Field(f) => f,
+        };
+        let kind = match f.kind {
+            Kind::Text => "文本",
+            Kind::Rich => "富文本",
+            Kind::File => "文件",
+            Kind::Radio => "单选",
+            Kind::Check => "多选",
+        };
+        check(
+            !f.name.contains(['\n', '\r'])
+                && !f.hint.contains(['\n', '\r'])
+                && f.options.iter().all(|v| !v.contains(['\n', '\r', '|'])),
+            "字段名、说明和每个选项都应为单行文字，选项中不能含竖线",
+        )?;
+        let marker = if f.required { "*" } else { "" };
+        let mut line = format!("- {} [{kind}]{marker}", f.name.trim());
+        if matches!(f.kind, Kind::Radio | Kind::Check) {
+            if !f.hint.trim().is_empty() {
+                lines.push(answers::escape(f.hint.trim()));
+            }
+            line.push(' ');
+            line.push_str(&f.options.join(" | "));
+        } else {
+            // Some gateways put a list of file extensions or examples in
+            // options. Preserve those as visible notes, never validation rules.
+            let notes = std::iter::once(f.hint.as_str())
+                .chain(f.options.iter().map(String::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            if !notes.is_empty() {
+                line.push_str(" | ");
+                line.push_str(&notes.join("、"));
+            }
+        }
+        lines.push(line);
+    }
+    Ok(lines.join("\n"))
+}
 fn validate(s: &str) -> Reply {
     let v = object(s)?;
     if let Some(msg) = v["error"].as_str() {
         return Err(Error::bad(msg.chars().take(250).collect::<String>()));
     }
-    let (Some(title), Some(content), Some(output)) = (
-        v["title"].as_str(),
-        v["content"].as_str(),
-        v["output"].as_str(),
-    ) else {
-        return Err(Error::bad("AI 方案不完整，请重试"));
-    };
+    validate_draft(v)
+        .map_err(|e| Error::bad(format!("AI 生成的草稿未通过检查，编辑区已保留。{}", e.1)))
+}
+fn validate_draft(v: Value) -> Reply {
+    let title = v["title"].as_str().unwrap_or("").trim();
     check(
-        (1..=80).contains(&title.trim().chars().count()),
-        "AI 标题无效",
+        (1..=80).contains(&title.chars().count()) && !title.chars().any(char::is_control),
+        "标题应为 1–80 字的单行文字",
     )?;
-    let plan = spec::Plan::parse(content, output)?;
+    // Also accept earlier gateways that return content as a Markdown string.
+    let typed = if v["blocks"].is_array() {
+        &v["blocks"]
+    } else {
+        &v["content"]
+    };
+    let blocks: Option<Vec<spec::Block>> = typed
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    serde_json::from_value(item.clone()).map_err(|_| {
+                        Error::bad(format!("第 {} 项缺少有效的字段名、类型或说明", i + 1))
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    let content = if let Some(items) = &blocks {
+        render_blocks(items)?
+    } else {
+        v["content"]
+            .as_str()
+            .ok_or_else(|| Error::bad("方案缺少收集内容"))?
+            .to_owned()
+    };
+    let output = match &v["output"] {
+        Value::String(text) => text.to_owned(),
+        Value::Array(lines) => lines
+            .iter()
+            .map(|line| {
+                line.as_str()
+                    .ok_or_else(|| Error::bad("输出规则应逐行书写"))
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join("\n"),
+        _ => return Err(Error::bad("方案缺少输出规则")),
+    };
+    let plan = spec::Plan::parse(&content, &output)?;
+    if let Some(items) = &blocks {
+        let declared = items.iter().filter_map(|item| match item {
+            spec::Block::Field(f) => Some((f.name.trim(), f.kind, f.required)),
+            _ => None,
+        });
+        check(
+            plan.fields()
+                .map(|f| (f.name.as_str(), f.kind, f.required))
+                .eq(declared),
+            "说明中混入了字段声明，请将每个填写项单独列出",
+        )?;
+    }
     Ok(Json(
         json!({"title":title,"content":content,"output":output,"fields":plan.disclosures(),"explanation":v["explanation"].as_str().unwrap_or("已生成并校验方案，请检查字段和文件结构。").chars().take(800).collect::<String>()}),
     ))
 }
 #[test]
 fn generated_plans_are_untrusted() {
+    let draft = validate(r#"{"title":"附件","blocks":[{"name":"作品","kind":"file","options":["PDF","Word"]}],"output":""}"#).unwrap().0;
+    assert_eq!(draft["content"], "- 作品 [文件] | PDF、Word");
     assert!(
         validate(r#"{"title":"姓名","content":"- 附件 [文件]","output":"- 文件：../../{原名}"}"#)
             .is_err()
