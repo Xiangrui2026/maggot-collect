@@ -1,10 +1,12 @@
 mod ai;
+mod answers;
 mod auth;
 mod author;
 mod error;
 mod forms;
 mod spec;
 mod storage;
+mod submit;
 use auth::User;
 use axum::{
     Json, Router,
@@ -49,6 +51,8 @@ struct Service {
     vault: ai::Vault,
     objects: storage::Store,
     limits: forms::Limits,
+    max_bytes: i64,
+    wake: tokio::sync::Notify,
 }
 type App = Arc<Service>;
 
@@ -122,6 +126,12 @@ fn router(s: App, web: &Path) -> Router {
                 .layer(DefaultBodyLimit::max(2048)),
         )
         .route("/fill/{id}", get(forms::public))
+        .route(
+            "/fill/{id}/submit",
+            post(submit::submit).layer(DefaultBodyLimit::max(
+                (submit::TOTAL + submit::MIB) as usize,
+            )),
+        )
         .route(
             "/fill/{id}/unlock",
             post(forms::unlock).layer(DefaultBodyLimit::max(2048)),
@@ -210,12 +220,25 @@ async fn main() -> anyhow::Result<()> {
             .build()?,
         flows: Default::default(),
         limits: Default::default(),
+        max_bytes: env::var("COLLECT_QUOTA_BYTES")
+            .unwrap_or_else(|_| "2147483648".into())
+            .parse()?,
+        wake: Default::default(),
         vault: ai::Vault::load(dev)?,
         objects: storage::Local::connect(
             &dir.join("objects"),
             if dev { 0 } else { 1024 * 1024 * 1024 },
         )
         .await?,
+    });
+    let cleaner = s.clone();
+    tokio::spawn(async move {
+        loop {
+            if submit::clean(&cleaner).await.is_err() {
+                eprintln!("cleanup deferred")
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await
+        }
     });
     let addr = if dev {
         "127.0.0.1:8096"

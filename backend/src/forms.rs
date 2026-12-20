@@ -162,6 +162,8 @@ pub async fn delete(State(s): State<App>, u: User, Path(id): Path<String>) -> Re
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("INSERT INTO garbage(object_key,after) SELECT json_extract(j.value,'$.key'),? FROM responses r JOIN forms f ON f.id=r.form,json_each(r.files) j WHERE f.id=? AND f.owner=?")
         .bind(now()).bind(&id).bind(&u.sub).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO garbage(object_key,after) SELECT object_key,? FROM exports x JOIN forms f ON f.id=x.form WHERE f.id=? AND f.owner=? AND object_key IS NOT NULL")
+        .bind(now()).bind(&id).bind(&u.sub).execute(&mut *tx).await?;
     let res = sqlx::query("DELETE FROM forms WHERE id=? AND owner=?")
         .bind(id)
         .bind(u.sub)

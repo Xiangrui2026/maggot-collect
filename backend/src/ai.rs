@@ -123,9 +123,7 @@ pub async fn remove(State(s): State<App>, u: User) -> Reply {
     sqlx::query("DELETE FROM ai_config")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM summaries")
-        .execute(&mut *tx)
-        .await?;
+
     sqlx::query("INSERT INTO ai_audit VALUES(?,?,'disable')")
         .bind(now())
         .bind(&u.sub)
