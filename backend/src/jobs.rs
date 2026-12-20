@@ -27,17 +27,18 @@ pub struct Export {
     pub bytes: Option<i64>,
 }
 pub async fn status(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
-    let (title, active, plan): (String, bool, String) =
-        sqlx::query_as("SELECT title,active,plan FROM forms WHERE id=? AND owner=?")
-            .bind(&id)
-            .bind(u.sub)
-            .fetch_one(&s.db)
-            .await?;
+    let (title, active, plan, protected): (String, bool, String, bool) = sqlx::query_as(
+        "SELECT title,active,plan,password_hash<>'' FROM forms WHERE id=? AND owner=?",
+    )
+    .bind(&id)
+    .bind(u.sub)
+    .fetch_one(&s.db)
+    .await?;
     let rows=sqlx::query_as::<_,Item>("SELECT id,seq,submitted,bytes,state,progress,note FROM responses WHERE form=? ORDER BY seq DESC").bind(&id).fetch_all(&s.db).await?;
     let exports=sqlx::query_as::<_,Export>("SELECT id,upto,created,state,progress,note,bytes FROM exports WHERE form=? ORDER BY rowid DESC LIMIT 10").bind(&id).fetch_all(&s.db).await?;
     let p = Plan::from_db(&plan)?;
     Ok(Json(
-        json!({"title":title,"active":active,"rows":rows,"exports":exports,"targets":p.targets().collect::<Vec<_>>(),"ai":p.ai_fields()}),
+        json!({"title":title,"active":active,"protected":protected,"rows":rows,"exports":exports,"targets":p.targets().collect::<Vec<_>>(),"ai":p.ai_fields()}),
     ))
 }
 pub async fn detail(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {

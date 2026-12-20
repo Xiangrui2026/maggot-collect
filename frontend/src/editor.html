@@ -119,14 +119,14 @@
           </div>
         </div>
         <div class="control">
-          <label for="password">填写密码</label>
+          <label for="password">填写密码 <small>可选</small></label>
           <div class="password">
             <mc-icon name="lock" /><input
               [type]="show?'text':'password'"
               id="password"
               autocomplete="new-password"
               [(ngModel)]="password"
-              placeholder="设置填写密码，至少 4 个字符"
+              placeholder="留空时，任何获得链接的人都能填写"
               maxlength="128"
             /><button
               class="icon-btn"
@@ -245,7 +245,7 @@
   <section class="modal" role="dialog" aria-modal="true" aria-label="发布成功">
     <div class="done"><mc-icon name="check" /></div>
     <h2>收集器已发布</h2>
-    <p>将填写链接和密码分别发给填写者。密码不会在管理页显示。</p>
+    <p>{{protectedForm?'请单独发送填写密码，管理页不会显示旧密码。':'已开启免密填写，任何获得链接的人都能提交。'}}</p>
     <div class="copy">
       <input readonly [value]="link" /><button
         class="primary"

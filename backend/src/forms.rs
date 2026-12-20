@@ -48,13 +48,18 @@ pub struct Create {
     title: String,
     content: String,
     output: String,
+    #[serde(default)]
     password: String,
 }
 #[derive(Deserialize)]
 pub struct Password {
+    #[serde(default)]
     password: String,
 }
 async fn hash(s: &App, password: String) -> Result<String> {
+    if password.is_empty() {
+        return Ok(String::new());
+    }
     check(
         (4..=128).contains(&password.chars().count()) && password.trim() == password,
         "填写密码须为 4–128 个字符，首尾不能有空格",
@@ -174,12 +179,14 @@ pub async fn delete(State(s): State<App>, u: User, Path(id): Path<String>) -> Re
     Ok(Json(json!({"ok":true})))
 }
 pub async fn public(State(s): State<App>, Path(id): Path<String>) -> Reply {
-    let (title, active): (String, bool) =
-        sqlx::query_as("SELECT title,active FROM forms WHERE id=?")
+    let (title, active, protected): (String, bool, bool) =
+        sqlx::query_as("SELECT title,active,password_hash<>'' FROM forms WHERE id=?")
             .bind(id)
             .fetch_one(&s.db)
             .await?;
-    Ok(Json(json!({"title":title,"active":active})))
+    Ok(Json(
+        json!({"title":title,"active":active,"protected":protected}),
+    ))
 }
 pub async fn unlock(
     State(s): State<App>,
@@ -193,30 +200,36 @@ pub async fn unlock(
         .and_then(|s| s.rsplit(',').next())
         .unwrap_or("local")
         .trim();
-    s.limits.rate.check(format!("unlock:{id}:{address}"), 20)?;
+
     let (hash, plan): (String, String) =
         sqlx::query_as("SELECT password_hash,plan FROM forms WHERE id=? AND active")
             .bind(&id)
             .fetch_one(&s.db)
             .await?;
-    let permit = s
-        .limits
-        .passwords
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Error::busy())?;
-    let old = hash.clone();
-    let valid = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        PasswordHash::new(&old).is_ok_and(|p| {
-            Argon2::default()
-                .verify_password(d.password.as_bytes(), &p)
-                .is_ok()
+    if hash.is_empty() {
+        s.limits.rate.check(format!("open:{id}:{address}"), 120)?;
+    } else {
+        s.limits.rate.check(format!("attempt:{id}:{address}"), 30)?;
+        let permit = s
+            .limits
+            .passwords
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::busy())?;
+        let old = hash.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            PasswordHash::new(&old).is_ok_and(|p| {
+                Argon2::default()
+                    .verify_password(d.password.as_bytes(), &p)
+                    .is_ok()
+            })
         })
-    })
-    .await?;
-    if !valid {
-        return Err(Error::new(StatusCode::FORBIDDEN, "填写密码不正确，请重试"));
+        .await?;
+        if !valid {
+            s.limits.rate.check(format!("unlock:{id}:{address}"), 10)?;
+            return Err(Error::new(StatusCode::FORBIDDEN, "填写密码不正确，请重试"));
+        }
     }
     let plan = Plan::from_db(&plan)?;
     let token = auth::random();

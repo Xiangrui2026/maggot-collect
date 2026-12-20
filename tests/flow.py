@@ -65,7 +65,7 @@ def exercise():
     call(base+"/status",user="other",status=404)
     call(base,method="DELETE",user="other",status=404)
     public=call("fill/"+form,user="")
-    assert sorted(public)==["active","title"]
+    assert sorted(public)==["active","protected","title"]
     unlock="fill/"+form+"/unlock"
     call(unlock,{"password":"bad"},user="",status=403)
     def issue():
@@ -104,6 +104,18 @@ def exercise():
     assert len(z.read("附件清单.jsonl").splitlines())==5
     call(base,method="DELETE")
     call(path,status=404)
+    draft.pop("password")
+    form=call("forms",draft)["id"]
+    base="forms/"+form
+    assert not call("fill/"+form,user="")["protected"]
+    ticket=call("fill/"+form+"/unlock",{},user="")["token"]
+    call(base,{"active":True,"password":"5678"},method="PATCH")
+    send(form,ticket,answers,files,401)
+    call("fill/"+form+"/unlock",{},user="",status=403)
+    call(base,{"active":True,"password":""},method="PATCH")
+    call("fill/"+form+"/unlock",{},user="")
+    call(base,method="DELETE")
+    draft["password"]="test123"
     print("IAM isolation, all field types, review, progress, CSV/XLSX and nested ZIP verified")
     if os.getenv("SKIP_LARGE"):
         return

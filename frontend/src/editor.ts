@@ -127,6 +127,7 @@ export class EditorPage implements OnInit, OnDestroy {
   compact = false;
   mobile = false;
   published = "";
+  protectedForm = false;
   busy = false;
   plan?: Plan;
   error = "";
@@ -138,6 +139,7 @@ export class EditorPage implements OnInit, OnDestroy {
   private timer?: number;
   private version = 0;
   ngOnInit() {
+    if (this.route.snapshot.queryParamMap.has("resetPassword")) this.notice="登录成功。密码未保存在草稿中，请重新设置，留空将允许持链接填写。";
     try {
       const s = sessionStorage.getItem(draftKey);
       if (s) {
@@ -250,7 +252,7 @@ export class EditorPage implements OnInit, OnDestroy {
     this.popup = "";
     this.mobile = false;
     if (!this.site.profile().user) {
-      login("/");
+      login(this.password ? "/?resetPassword=1":"/");
       return;
     }
     this.busy = true;
@@ -263,7 +265,7 @@ export class EditorPage implements OnInit, OnDestroy {
         this.notice = "请填写收集标题";
         return;
       }
-      if (this.password.trim().length < 4) {
+      if (this.password && this.password.trim().length < 4) {
         document.getElementById("password")?.focus();
         this.notice = "请设置至少 4 个字符的填写密码";
         return;
@@ -273,6 +275,7 @@ export class EditorPage implements OnInit, OnDestroy {
         password: this.password,
       });
       this.published = result.id;
+      this.protectedForm=!!this.password;
       this.password = "";
       sessionStorage.removeItem(draftKey);
       this.saved = false;
