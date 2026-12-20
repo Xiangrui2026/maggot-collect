@@ -1,0 +1,41 @@
+name: maggot-collect
+services:
+  api:
+    # A cached, minimal container with a CA bundle. Only the Rust binary runs.
+    image: caddy:2-alpine
+    entrypoint: ["/collect"]
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 215m
+    memswap_limit: 320m
+    cpus: 0.7
+    pids_limit: 48
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=70m,mode=1777"]
+    env_file: [service.env]
+    environment:
+      TOKIO_WORKER_THREADS: 2
+    volumes:
+      - ./releases/${REVISION:?}/collect:/collect:ro
+      - ./releases/${REVISION:?}/web:/web:ro
+      - ./data:/data
+    healthcheck:
+      test: ["CMD","/collect","--health"]
+      interval: 30s
+      timeout: 8s
+      start_period: 12s
+      start_interval: 2s
+      retries: 3
+    networks:
+      database:
+      ingress:
+        aliases: [collect-api]
+networks:
+  database:
+    external: true
+    name: maggot-iam_database
+  ingress:
+    external: true
+    name: maggot-iam-ingress
