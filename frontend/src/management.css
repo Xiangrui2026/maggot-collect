@@ -266,3 +266,27 @@ progress::-webkit-progress-value {
     display: none;
   }
 }
+.origin,
+.candidate {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #eaf8f3;
+  color: #148061;
+  font-size: 12px;
+}
+.origin.uncertain {
+  background: #fff2da;
+  color: #975c17;
+}
+.candidate {
+  background: #f3f6fb;
+  color: #415775;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border: 1px solid transparent;
+}
+.candidate.picked {
+  background: #ebf2ff;
+  color: var(--blue);
+  border-color: #83a6ff;
+}

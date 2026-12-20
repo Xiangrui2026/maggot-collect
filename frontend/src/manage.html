@@ -253,12 +253,41 @@
       </div>
       @if(s.targets.length){
       <h3>提取与派生结果</h3>
-      @for(k of s.targets;track k){<label class="stack"
-        >{{k}}<input
+      <p class="tip">
+        可以直接修改识别值。确认后，文件名和汇总表会使用修正值。
+      </p>
+      @for(k of s.targets;track k){
+      <div class="control">
+        <div class="row between">
+          <label [for]="'result-'+$index">{{k}}</label> @if(d.evidence[k];as
+          hint){<span class="origin" [class.uncertain]="hint.review"
+            >{{hint.source}}</span
+          >}
+        </div>
+        <input
+          [id]="'result-'+$index"
           [(ngModel)]="d.derived[k]"
           maxlength="300"
-          [disabled]="!!exporting" /></label
-      >}}
+          [placeholder]="'请输入'+k"
+          [disabled]="!!exporting"
+        />
+        @if(d.evidence[k]&&d.evidence[k].options.length>1){
+        <div class="actions">
+          <small>候选</small>@for(option of d.evidence[k].options;track option){
+          <button
+            type="button"
+            class="candidate"
+            [class.picked]="d.derived[k]===option"
+            (click)="d.derived[k]=option"
+          >
+            {{option}}
+          </button>
+          }
+        </div>
+        }
+      </div>
+      }}
+
       <div class="actions end">
         @if(row?.state==='review'||row?.state==='failed'){<button
           [disabled]="pending"

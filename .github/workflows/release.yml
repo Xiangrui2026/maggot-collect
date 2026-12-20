@@ -47,6 +47,7 @@ jobs:
           cargo +1.98.0 test --locked
           cargo +1.98.0 build --locked
           python3 ../tests/flow.py
+          python3 ../tests/recovery.py
       - working-directory: frontend
         run: |
           npm ci --no-audit

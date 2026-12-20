@@ -34,6 +34,10 @@ type Detail = {
   seq: number;
   answers: Record<string, string>;
   derived: Record<string, string>;
+  evidence: Record<
+    string,
+    { source: string; review: boolean; options: string[] }
+  >;
 };
 
 @Component({

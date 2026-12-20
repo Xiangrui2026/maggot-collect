@@ -5,6 +5,7 @@ mod auth;
 mod author;
 mod error;
 mod export;
+mod extract;
 mod forms;
 mod jobs;
 mod process;

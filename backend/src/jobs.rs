@@ -44,13 +44,18 @@ pub async fn status(State(s): State<App>, u: User, Path(id): Path<String>) -> Re
 pub async fn detail(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
     let r=sqlx::query_as::<_,process::Record>("SELECT seq,submitted,answers,files,derived FROM responses r JOIN forms f ON r.form=f.id WHERE r.id=? AND f.owner=?")
         .bind(&id).bind(u.sub).fetch_one(&s.db).await?.parse()?;
+    let info: String = sqlx::query_scalar("SELECT evidence FROM responses WHERE id=?")
+        .bind(&id)
+        .fetch_one(&s.db)
+        .await?;
+    let evidence: Value = serde_json::from_str(&info).unwrap_or_else(|_| json!({}));
     let fields = r
         .answers
         .into_iter()
         .map(|(k, v)| (k, v.text))
         .collect::<Derived>();
     Ok(Json(
-        json!({"seq":r.seq,"answers":fields,"derived":r.derived}),
+        json!({"seq":r.seq,"answers":fields,"derived":r.derived,"evidence":evidence}),
     ))
 }
 #[derive(Deserialize)]
@@ -87,7 +92,7 @@ pub async fn edit(
             "请完整填写每个待核对的列，每列最多 300 字",
         )?;
         sqlx::query(
-            "UPDATE responses SET derived=?,state='done',progress=100,note='已人工核对' WHERE id=?",
+            "UPDATE responses SET derived=?,evidence='{}',state='done',progress=100,note='已人工核对' WHERE id=?",
         )
         .bind(json!(values).to_string())
         .bind(id)
@@ -231,6 +236,7 @@ async fn next(s: &App) -> Result<bool> {
     Ok(true)
 }
 pub async fn start(s: App) -> Result<()> {
+    process::recover_reviews(&s).await?;
     for table in ["responses", "exports"] {
         sqlx::query(&format!(
             "UPDATE {table} SET state='queued',progress=0,note='等待恢复' WHERE state='running'"
