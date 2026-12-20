@@ -1,6 +1,8 @@
 mod ai;
 mod auth;
 mod error;
+mod forms;
+mod spec;
 mod storage;
 use auth::User;
 use axum::{
@@ -45,6 +47,7 @@ struct Service {
     flows: std::sync::Mutex<auth::Flows>,
     vault: ai::Vault,
     objects: storage::Store,
+    limits: forms::Limits,
 }
 type App = Arc<Service>;
 
@@ -96,6 +99,28 @@ fn router(s: App, web: &Path) -> Router {
         .route("/callback", get(auth::callback))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
+        .route(
+            "/preview",
+            post(spec::preview).layer(DefaultBodyLimit::max(96 * 1024)),
+        )
+        .route(
+            "/forms",
+            get(forms::list)
+                .post(forms::create)
+                .layer(DefaultBodyLimit::max(96 * 1024)),
+        )
+        .route(
+            "/forms/{id}",
+            get(forms::source)
+                .patch(forms::update)
+                .delete(forms::delete)
+                .layer(DefaultBodyLimit::max(2048)),
+        )
+        .route("/fill/{id}", get(forms::public))
+        .route(
+            "/fill/{id}/unlock",
+            post(forms::unlock).layer(DefaultBodyLimit::max(2048)),
+        )
         .route(
             "/admin/ai",
             get(ai::current)
@@ -179,6 +204,7 @@ async fn main() -> anyhow::Result<()> {
             .timeout(Duration::from_secs(12))
             .build()?,
         flows: Default::default(),
+        limits: Default::default(),
         vault: ai::Vault::load(dev)?,
         objects: storage::Local::connect(
             &dir.join("objects"),
