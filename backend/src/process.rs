@@ -94,6 +94,37 @@ pub(crate) async fn infer(
 
     author::object(&answer.text)
 }
+// A category prefix such as "Report_" identifies the upload field. It
+// should not be offered as a person's name when scanning the filename.
+// Preserve literal template prefixes and the original attachment metadata.
+fn local_stem<'a>(name: &'a str, field: &str, rule: &Transform) -> &'a str {
+    let stem = name.rsplit_once('.').map_or(name, |(part, _)| part).trim();
+    if rule
+        .prompt
+        .strip_prefix("模板 ")
+        .is_some_and(|p| p.contains(field))
+    {
+        return stem;
+    }
+    let separator = |c: char| c.is_whitespace() || "._-–—=＝:：,，()（）[]【】".contains(c);
+    let s = stem.trim_matches(separator);
+    if s.eq_ignore_ascii_case(field) {
+        return "";
+    }
+    if let Some((prefix, tail)) = s.split_at_checked(field.len())
+        && prefix.eq_ignore_ascii_case(field)
+        && tail.starts_with(separator)
+    {
+        return tail.trim_matches(separator);
+    }
+    if let Some((prefix, tail)) = s.split_at_checked(s.len().saturating_sub(field.len()))
+        && tail.eq_ignore_ascii_case(field)
+        && prefix.ends_with(separator)
+    {
+        return prefix.trim_matches(separator);
+    }
+    stem
+}
 fn inputs(row: &Row, rule: &Transform, local: bool) -> Inputs {
     let mut input = Inputs::new();
     for name in &rule.sources {
@@ -103,9 +134,7 @@ fn inputs(row: &Row, rule: &Transform, local: bool) -> Inputs {
             .filter(|f| &f.field == name)
             .map(|f| {
                 if local {
-                    f.name
-                        .rsplit_once('.')
-                        .map_or(f.name.as_str(), |(stem, _)| stem)
+                    local_stem(&f.name, name, rule)
                 } else {
                     &f.name
                 }

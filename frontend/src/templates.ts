@@ -25,6 +25,20 @@ export const samples: Draft[] = [
 - 表格：作业清单.xlsx | 学号,姓名,班级,提交时间`,
   },
   {
+    title: "多文件作业归档",
+    content: `请分别上传各项材料。姓名与学号可留空，建议在文件名中写明，例如 **00123 张三.pdf**。
+
+- 姓名 [文本]
+- 学号 [文本]
+- ProblemI [文件]*
+- ProblemII [文件]*
+- Word [文件]* 请上传可编辑的文档
+- PDF [文件]* 请上传最终版`,
+    output: `- 提取[姓名,学号,ProblemI,ProblemII,Word,PDF]：ID,Name | 优先采用填写的学号和姓名，缺项从全部文件名中选择证据最充分的值。ID 为学号，保留前导零，Name 为姓名。
+- 文件：{字段}/{ID} {Name}.{扩展名}
+- 表格：提交清单.xlsx | ID,Name,ProblemI,ProblemII,Word,PDF,提交时间`,
+  },
+  {
     title: "设计团队招募",
     content: `请提交个人资料和代表作品。
 

@@ -193,25 +193,44 @@ fn compatible(kind: Shape, v: &str) -> bool {
     }
 }
 #[derive(Default)]
-struct Votes(BTreeMap<String, (u8, &'static str)>);
+struct Candidate {
+    score: u8,
+    source: &'static str,
+    support: usize,
+    last: usize,
+    direct: bool,
+}
+
+#[derive(Default)]
+struct Votes {
+    options: BTreeMap<String, Candidate>,
+    sample: usize,
+}
 impl Votes {
     fn add(&mut self, kind: Shape, v: &str, score: u8, note: &'static str) {
         let v = v.trim();
         if !compatible(kind, v) {
             return;
         }
-        if self.0.len() >= 64 && score < 90 {
+        if self.options.len() >= 64 && !self.options.contains_key(v) && score < 90 {
             return;
         }
-        let entry = self.0.entry(v.into()).or_insert((score, note));
-        if entry.0 < score {
-            *entry = (score, note)
+        let entry = self.options.entry(v.into()).or_default();
+        // A template, a token and a label in the same input count only once.
+        if entry.last != self.sample {
+            entry.support += 1;
+            entry.last = self.sample;
+        }
+        if score > entry.score {
+            entry.score = score;
+            entry.source = note;
         }
     }
     fn best(self) -> (Option<String>, Hint) {
-        let mut items = self.0.into_iter().collect::<Vec<_>>();
-        items.sort_by_key(|(_, v)| std::cmp::Reverse(v.0));
-        let Some((value, (score, src))) = items.first() else {
+        let mut items = self.options.into_iter().collect::<Vec<_>>();
+        items
+            .sort_by_key(|(_, v)| std::cmp::Reverse((v.score >= 80, v.direct, v.support, v.score)));
+        let Some((value, best)) = items.first() else {
             return (
                 None,
                 Hint {
@@ -223,14 +242,18 @@ impl Votes {
         };
         // A perfect match in one file cannot resolve a different, equally
         // credible identifier in another file in the same submission.
-        let conflict = items.get(1).is_some_and(|(_, v)| v.0 >= 80);
-        let review = conflict || *score < 80;
+        let conflict = items.get(1).is_some_and(|(_, v)| v.score >= 80);
+        let review = conflict || best.score < 80;
         let source = if conflict {
             "多个候选，请确认"
         } else if review {
             "推测值，请确认"
+        } else if best.direct {
+            "填写内容"
+        } else if best.support > 1 {
+            "多处一致"
         } else {
-            src
+            best.source
         };
         (
             Some(value.clone()),
@@ -422,14 +445,18 @@ impl Extraction {
                 for (key, vote) in &mut votes {
                     let key = *key;
                     let kind = shape(key);
+                    vote.sample += 1;
+                    if shape(field) == kind && kind != Shape::Other && compatible(kind, s) {
+                        vote.add(kind, s, 100, "填写内容");
+                        if let Some(entry) = vote.options.get_mut(s.trim()) {
+                            entry.direct = true;
+                        }
+                        continue;
+                    }
                     if let Some(v) = exact.as_ref().and_then(|a| a.get(key))
                         && compatible(kind, v)
                     {
                         vote.add(kind, v, 100, "模板匹配");
-                        continue;
-                    }
-                    if shape(field) == kind && kind != Shape::Other && compatible(kind, s) {
-                        vote.add(kind, s, 98, "同类字段");
                         continue;
                     }
                     let mut labelled = false;
@@ -534,10 +561,13 @@ impl Extraction {
             if !hint.options.contains(&value) {
                 hint.options.insert(0, value.clone())
             }
-            if !conflict {
+            // Keep the strongest local value preselected when several
+            // independent inputs disagree. AI can still add an alternative.
+            let multiple = hint.source == "多个候选，请确认";
+            if !conflict && !multiple {
                 self.values.insert(key.clone(), value);
             }
-            hint.review = conflict || hint.source == "多个候选，请确认";
+            hint.review = conflict || multiple;
             hint.source = if hint.review {
                 "候选不一致，请确认"
             } else {
@@ -621,6 +651,27 @@ mod tests {
         );
         assert_eq!(c.values["学号"], "00123");
         assert!(c.certain("学号"));
+    }
+    #[test]
+    fn rank_independent_sources_and_keep_verified_alternatives() {
+        let mut rule = test_rule();
+        rule.targets = vec!["Name".into(), "ID".into()];
+        rule.prompt = "综合每项资料选出最可能的姓名和学号".into();
+        let mut sources = Inputs::from([
+            ("材料一".into(), vec!["赵六_999999".into()]),
+            ("材料二".into(), vec!["赵六 999999".into()]),
+            ("材料三".into(), vec!["张三 001234 001234 001234".into()]),
+        ]);
+        let mut first = Extraction::local(&rule, &sources);
+        assert_eq!(first.values["Name"], "赵六");
+        assert_eq!(first.values["ID"], "999999");
+        assert!(!first.certain("ID"));
+        first.merge_model(&rule, &sources, &serde_json::json!({"ID":"001234"}));
+        assert_eq!(first.values["ID"], "999999");
+        sources.insert("学号".into(), vec!["001234".into()]);
+        let explicit = Extraction::local(&rule, &sources);
+        assert_eq!(explicit.values["ID"], "001234");
+        assert!(!explicit.certain("ID"));
     }
     #[test]
     fn arbitrary_template_and_labelled_text() {

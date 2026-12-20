@@ -185,6 +185,75 @@ test("a fresh AI brief excludes the sample and renders optional inputs with file
   await expect(dialog.getByLabel("基于当前草稿修改")).toBeChecked();
 });
 
+test("combine optional text and four file fields into one correctly named package", async ({
+  page,
+  browser,
+}) => {
+  await page.goto("/api/login?as_user=demo");
+  await page.getByRole("button", { name: "使用模板" }).click();
+  await page.getByRole("button", { name: "多文件作业归档" }).click();
+  await page.getByRole("button", { name: "发布收集器" }).click();
+  const link = await page
+    .getByRole("link", { name: "打开填写页" })
+    .getAttribute("href");
+  await page.getByText("管理收集器", { exact: true }).click();
+  const guest = await browser.newPage();
+  const labels = ["ProblemI", "ProblemII", "Word", "PDF"];
+  const extensions = ["zip", "py", "docx", "pdf"];
+  const submissions = [
+    {
+      name: "",
+      id: "",
+      stems: ["ProblemI-00123", "张三_ProblemII", "Word", "PDF"],
+      expected: "00123 张三",
+    },
+    {
+      name: "李四",
+      id: "",
+      stems: ["ProblemI", "ProblemII", "Word-00456", "PDF"],
+      expected: "00456 李四",
+    },
+    { name: "王五", id: "00789", stems: labels, expected: "00789 王五" },
+  ];
+  for (const s of submissions) {
+    await guest.goto(link!);
+    await guest.getByPlaceholder("请输入姓名").fill(s.name);
+    await guest.getByPlaceholder("请输入学号").fill(s.id);
+    for (const [i, stem] of s.stems.entries()) {
+      await guest
+        .locator("input[type=file]")
+        .nth(i)
+        .setInputFiles({
+          name: stem + "." + extensions[i],
+          mimeType: "application/octet-stream",
+          buffer: Buffer.from(stem),
+        });
+    }
+    await guest.getByRole("button", { name: "提交", exact: true }).click();
+    await expect(guest.getByText("提交成功", { exact: true })).toBeVisible();
+  }
+  await guest.close();
+  await page.getByTitle("刷新").click();
+  await expect(page.locator(".job")).toHaveCount(3);
+  await expect(page.locator(".job").filter({ hasText: "已完成" })).toHaveCount(
+    3,
+    { timeout: 18000 },
+  );
+  await page.getByText("生成最终结果", { exact: true }).click();
+  await page.getByText("确认生成", { exact: true }).click();
+  const downloaded = page.waitForEvent("download");
+  await page.getByText("下载压缩包", { exact: true }).click({ timeout: 18000 });
+  const entries = unzipSync(readFileSync(await (await downloaded).path()));
+  const xlsx = unzipSync(entries["提交清单.xlsx"]);
+  const cells = strFromU8(xlsx["xl/worksheets/sheet1.xml"]);
+  for (const s of submissions) {
+    for (const v of s.expected.split(" ")) expect(cells).toContain(v);
+    for (const [i, stem] of s.stems.entries()) {
+      const path = labels[i] + "/" + s.expected + "." + extensions[i];
+      expect(strFromU8(entries[path])).toBe(stem);
+    }
+  }
+});
 test("mobile guide, natural language and admin access boundary", async ({
   page,
 }) => {
