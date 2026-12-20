@@ -32,7 +32,6 @@ impl Rate {
 pub struct Limits {
     pub passwords: Arc<Semaphore>,
     pub uploads: Semaphore,
-    pub exports: Arc<Semaphore>,
     pub rate: Rate,
 }
 impl Default for Limits {
@@ -40,7 +39,6 @@ impl Default for Limits {
         Self {
             passwords: Arc::new(Semaphore::new(2)),
             uploads: Semaphore::new(4),
-            exports: Arc::new(Semaphore::new(1)),
             rate: Rate::default(),
         }
     }

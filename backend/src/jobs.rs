@@ -1,0 +1,252 @@
+//! Single-instance durable worker. The queue lives in SQLite so work resumes
+//! after a deploy. Only one expensive job runs at a time on the small VPS.
+use super::*;
+use crate::{process::Derived, spec::Plan};
+use axum::extract::Path;
+use serde::{Deserialize, Serialize};
+use tokio_util::io::ReaderStream;
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Item {
+    id: String,
+    seq: i64,
+    submitted: i64,
+    bytes: i64,
+    state: String,
+    progress: i64,
+    note: String,
+}
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Export {
+    pub id: String,
+    pub upto: i64,
+    pub created: i64,
+    pub state: String,
+    pub progress: i64,
+    pub note: String,
+    pub bytes: Option<i64>,
+}
+pub async fn status(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
+    let (title, active, plan): (String, bool, String) =
+        sqlx::query_as("SELECT title,active,plan FROM forms WHERE id=? AND owner=?")
+            .bind(&id)
+            .bind(u.sub)
+            .fetch_one(&s.db)
+            .await?;
+    let rows=sqlx::query_as::<_,Item>("SELECT id,seq,submitted,bytes,state,progress,note FROM responses WHERE form=? ORDER BY seq DESC").bind(&id).fetch_all(&s.db).await?;
+    let exports=sqlx::query_as::<_,Export>("SELECT id,upto,created,state,progress,note,bytes FROM exports WHERE form=? ORDER BY rowid DESC LIMIT 10").bind(&id).fetch_all(&s.db).await?;
+    let p = Plan::from_db(&plan)?;
+    Ok(Json(
+        json!({"title":title,"active":active,"rows":rows,"exports":exports,"targets":p.targets().collect::<Vec<_>>(),"ai":p.ai_fields()}),
+    ))
+}
+pub async fn detail(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
+    let r=sqlx::query_as::<_,process::Record>("SELECT seq,submitted,answers,files,derived FROM responses r JOIN forms f ON r.form=f.id WHERE r.id=? AND f.owner=?")
+        .bind(&id).bind(u.sub).fetch_one(&s.db).await?.parse()?;
+    let fields = r
+        .answers
+        .into_iter()
+        .map(|(k, v)| (k, v.text))
+        .collect::<Derived>();
+    Ok(Json(
+        json!({"seq":r.seq,"answers":fields,"derived":r.derived}),
+    ))
+}
+#[derive(Deserialize)]
+pub struct Edit {
+    values: Option<Derived>,
+}
+pub async fn edit(
+    State(s): State<App>,
+    u: User,
+    Path(id): Path<String>,
+    Json(edit): Json<Edit>,
+) -> Reply {
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
+    let (plan,state,form):(String,String,String)=sqlx::query_as("SELECT f.plan,r.state,r.form FROM forms f JOIN responses r ON f.id=r.form WHERE f.owner=? AND r.id=?")
+        .bind(&u.sub).bind(&id).fetch_one(&mut *tx).await?;
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM exports WHERE form=? AND state IN ('running','queued'))",
+    )
+    .bind(form)
+    .fetch_one(&mut *tx)
+    .await?;
+    check(!busy, "生成结果期间不能修改答卷")?;
+    if let Some(values) = edit.values {
+        check(
+            matches!(state.as_str(), "review" | "done"),
+            "请等待处理完成",
+        )?;
+        let p = Plan::from_db(&plan)?;
+        check(
+            !values.is_empty()
+                && values.len() == p.targets().count()
+                && p.targets()
+                    .all(|key| values.get(key).is_some_and(|v| process::valid_value(v))),
+            "请完整填写每个待核对的列，每列最多 300 字",
+        )?;
+        sqlx::query(
+            "UPDATE responses SET derived=?,state='done',progress=100,note='已人工核对' WHERE id=?",
+        )
+        .bind(json!(values).to_string())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        check(
+            matches!(state.as_str(), "failed" | "review"),
+            "该任务无需重试",
+        )?;
+        s.limits.rate.check(format!("retry:{}", u.sub), 20)?;
+        sqlx::query("UPDATE responses SET state='queued',progress=0,note='' WHERE id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    s.wake.notify_one();
+    Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+pub struct Generate {
+    prompt: String,
+    close: bool,
+    expected: i64,
+}
+pub async fn generate(
+    State(s): State<App>,
+    u: User,
+    Path(form): Path<String>,
+    Json(d): Json<Generate>,
+) -> Reply {
+    s.limits.rate.check(format!("generate:{}", u.sub), 10)?;
+    let prompt = d.prompt.trim();
+    check(prompt.chars().count() <= 1000, "附加提示词最多 1000 字")?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
+    let raw: String = sqlx::query_scalar("SELECT plan FROM forms WHERE id=? AND owner=?")
+        .bind(&form)
+        .bind(u.sub)
+        .fetch_one(&mut *tx)
+        .await?;
+    let plan = Plan::from_db(&raw)?;
+    if !prompt.is_empty() || plan.ai.is_some() {
+        let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_config)")
+            .fetch_one(&mut *tx)
+            .await?;
+        check(ready, "需要整站 AI 配置才能执行智能汇总或附加提示词")?;
+    }
+    let (count, done): (i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(*) FILTER (WHERE state='done') FROM responses WHERE form=?",
+    )
+    .bind(&form)
+    .fetch_one(&mut *tx)
+    .await?;
+    check(count == d.expected, "已有新答卷，请确认最新数量后重新生成")?;
+    check(
+        done > 0 && done == count,
+        "请先等待所有提交处理完毕，并完成待核对项",
+    )?;
+    let id = id();
+    let result =
+        sqlx::query("INSERT OR IGNORE INTO exports(id,form,upto,prompt,created) VALUES(?,?,?,?,?)")
+            .bind(&id)
+            .bind(&form)
+            .bind(count)
+            .bind(prompt)
+            .bind(now())
+            .execute(&mut *tx)
+            .await?;
+    check(result.rows_affected() == 1, "正在生成，请稍候")?;
+    if d.close {
+        sqlx::query("UPDATE forms SET active=0 WHERE id=?")
+            .bind(&form)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM tickets WHERE form=?")
+            .bind(&form)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    s.wake.notify_one();
+    Ok(Json(json!({"id":id})))
+}
+pub async fn download(State(s): State<App>, u: User, Path(id): Path<String>) -> Result<Response> {
+    let (key,bytes,title):(String,i64,String)=sqlx::query_as("SELECT x.object_key,x.bytes,f.title FROM exports x JOIN forms f ON f.id=x.form WHERE x.id=? AND f.owner=? AND state='done'")
+        .bind(id).bind(u.sub).fetch_one(&s.db).await?;
+    let reader = s
+        .objects
+        .open(&storage::Key::try_from(key).map_err(|_| Error::missing())?)
+        .await?;
+    let name = title
+        .bytes()
+        .map(|b| format!("%{b:02X}"))
+        .collect::<String>();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_owned()),
+            (header::CONTENT_LENGTH, bytes.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"collection.zip\"; filename*=UTF-8''{name}.zip"),
+            ),
+        ],
+        axum::body::Body::from_stream(ReaderStream::with_capacity(reader, 128 * 1024)),
+    )
+        .into_response())
+}
+async fn next(s: &App) -> Result<bool> {
+    let item:Option<(String,bool)>=sqlx::query_as("SELECT id,export FROM (SELECT id,0 AS export,submitted AS ts FROM responses WHERE state='queued' UNION ALL SELECT id,1,created FROM exports WHERE state='queued') ORDER BY ts LIMIT 1").fetch_optional(&s.db).await?;
+    let Some((id, export)) = item else {
+        return Ok(false);
+    };
+    let table = if export { "exports" } else { "responses" };
+    sqlx::query(&format!(
+        "UPDATE {table} SET state='running',progress=5,note='准备处理' WHERE id=?"
+    ))
+    .bind(&id)
+    .execute(&s.db)
+    .await?;
+    let app = s.clone();
+    let key = id.clone();
+    let result = tokio::spawn(async move {
+        if export {
+            crate::export::handle(&app, &key).await
+        } else {
+            crate::process::handle(&app, &key).await
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(Error::unavailable("处理意外中断，请重试")));
+    if let Err(e) = result {
+        sqlx::query(&format!(
+            "UPDATE {table} SET state='failed',note=? WHERE id=? AND state='running'"
+        ))
+        .bind(e.1)
+        .bind(&id)
+        .execute(&s.db)
+        .await?;
+    }
+    Ok(true)
+}
+pub async fn start(s: App) -> Result<()> {
+    for table in ["responses", "exports"] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET state='queued',progress=0,note='等待恢复' WHERE state='running'"
+        ))
+        .execute(&s.db)
+        .await?;
+    }
+    tokio::spawn(async move {
+        loop {
+            match next(&s).await {
+                Ok(true) => continue,
+                Ok(false) => {
+                    let _ = tokio::time::timeout(Duration::from_secs(15), s.wake.notified()).await;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+            }
+        }
+    });
+    Ok(())
+}

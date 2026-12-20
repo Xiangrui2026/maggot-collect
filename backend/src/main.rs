@@ -1,9 +1,13 @@
 mod ai;
 mod answers;
+mod archive;
 mod auth;
 mod author;
 mod error;
+mod export;
 mod forms;
+mod jobs;
+mod process;
 mod spec;
 mod storage;
 mod submit;
@@ -104,6 +108,18 @@ fn router(s: App, web: &Path) -> Router {
         .route("/callback", get(auth::callback))
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
+        .route("/forms/{id}/status", get(jobs::status))
+        .route(
+            "/forms/{id}/generate",
+            post(jobs::generate).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/responses/{id}",
+            get(jobs::detail)
+                .patch(jobs::edit)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route("/exports/{id}", get(jobs::download))
         .route(
             "/suggest",
             post(author::suggest).layer(DefaultBodyLimit::max(96 * 1024)),
@@ -231,6 +247,9 @@ async fn main() -> anyhow::Result<()> {
         )
         .await?,
     });
+    jobs::start(s.clone())
+        .await
+        .map_err(|_| anyhow::anyhow!("queue startup failed"))?;
     let cleaner = s.clone();
     tokio::spawn(async move {
         loop {
