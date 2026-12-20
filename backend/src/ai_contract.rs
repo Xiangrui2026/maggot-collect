@@ -83,6 +83,36 @@ async fn partial_response_cannot_erase_local_or_invent_literal_values() {
 }
 
 #[tokio::test]
+async fn layout_suggestions_cannot_send_private_content_or_change_processing() {
+    let make = || {
+        Plan::parse(
+            "内部文字\n- 材料 [文件]\n- 评价 [文本]",
+            "- 提取[材料]：姓名 | 识别作者\n- 智能汇总：评价 | 私有规则",
+        )
+        .unwrap()
+    };
+    let (model, mut requests) = fixture(
+        json!({"layout":"- 文件：各组/{姓名}-{原名}"}).to_string(),
+        true,
+    )
+    .await;
+    let result = author::layout(&model, make(), "", "给文件加姓名")
+        .await
+        .unwrap();
+    assert_eq!(result.0["layout"], "- 文件：各组/{姓名}-{原名}");
+    let data = sent(&mut requests).await;
+    assert_eq!(data["derived"], json!(["姓名"]));
+    for private in ["内部文字", "私有规则", "识别作者"] {
+        assert!(!data.to_string().contains(private));
+    }
+    let (model, _rx) = fixture(
+        json!({"layout":"- 智能汇总：评价 | 其他"}).to_string(),
+        false,
+    )
+    .await;
+    assert!(author::layout(&model, make(), "", "修改").await.is_err());
+}
+#[tokio::test]
 async fn summary_uses_the_final_prompt_and_rejects_empty_output() {
     let data = json!({"补充要求":"分组汇总","总答卷数":2});
     let (model, mut requests) = fixture("两份答卷".into(), true).await;

@@ -114,7 +114,11 @@ fn router(s: App, web: &Path) -> Router {
         .route("/forms/{id}/status", get(jobs::status))
         .route(
             "/forms/{id}/generate",
-            post(jobs::generate).layer(DefaultBodyLimit::max(8192)),
+            post(jobs::generate).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/forms/{id}/suggest-layout",
+            post(author::suggest_layout).layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route(
             "/responses/{id}",

@@ -146,6 +146,24 @@ fn field(line: &str) -> Result<Option<Field>> {
 fn bullet(s: &str) -> Option<&str> {
     s.strip_prefix("- ").or_else(|| s.strip_prefix("* "))
 }
+fn layout_rule(line: &str) -> bool {
+    let item = bullet(line.trim()).unwrap_or(line.trim());
+    let Some((name, _)) = item.split_once([':', '：']) else {
+        return false;
+    };
+    matches!(name.trim(), "表格" | "文件" | "答卷" | "分包")
+        || ["文件[", "分包[", "合包["]
+            .iter()
+            .any(|prefix| name.trim().starts_with(prefix))
+}
+pub fn layout_text(output: &str) -> String {
+    output
+        .lines()
+        .filter(|line| layout_rule(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn blocks(src: &str) -> Result<Vec<Block>> {
     let mut out = vec![];
     let mut names = HashSet::new();
@@ -446,6 +464,34 @@ impl Plan {
                     .map_err(|e| Error::bad(format!("输出内容第 {} 行 · {}", i + 1, e.1)))?;
             }
         }
+        p.finalize()
+    }
+    // A post-publication layout receives only the frozen columns. In
+    // particular it can't modify model inputs or run new transformations.
+    pub fn with_layout(self, layout: &str) -> Result<Self> {
+        check(layout.len() <= 8192, "本次打包规则最多 8 KiB")?;
+        let mut plan = Self {
+            transformations: self.transformations,
+            blocks: self.blocks,
+            ai: self.ai,
+            ..Default::default()
+        };
+        for (i, line) in layout.lines().map(str::trim).enumerate() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            check(
+                layout_rule(line),
+                format!("第 {} 行 · 只能调整表格、文件、答卷、分包和合包", i + 1),
+            )?;
+            plan.rule(bullet(line).unwrap_or(line))
+                .map_err(|e| Error::bad(format!("打包规则第 {} 行 · {}", i + 1, e.1)))?;
+        }
+        plan.finalize()
+    }
+
+    fn finalize(self) -> Result<Self> {
+        let mut p = self;
         check(
             p.groups.is_empty() || p.bundle.is_none(),
             "请选择整份分包或指定字段打包，不能同时使用",
@@ -504,6 +550,27 @@ mod tests {
         assert_eq!(p.tables[0].columns.last().unwrap(), "类别");
         assert!(Plan::parse(CONTENT, "- 提取[作品]：姓名 | 重名").is_err());
         assert!(Plan::parse(CONTENT, "- 分包[说明,作品]：a.zip\n- 合包[作品]：b.zip").is_err());
+    }
+    #[test]
+    fn layout_changes_keep_published_scope() {
+        let rules =
+            "- 提取[作品]：学号 | 模板 {学号}\n- 智能汇总：方向 | 按组选取\n- 文件：旧/{原名}";
+        let p = Plan::parse(CONTENT, rules).unwrap();
+        assert_eq!(layout_text(rules), "- 文件：旧/{原名}");
+        let p = p
+            .with_layout("- 文件：新/{学号}/{原名}\n- 表格：目录.csv | 学号")
+            .unwrap();
+        assert_eq!(p.files[""], "新/{学号}/{原名}");
+        assert_eq!(p.ai_fields(), ["方向"]);
+        assert_eq!(p.disclosures(), ["方向"]);
+        assert_eq!(p.tables[0].columns, ["学号"]);
+        assert!(p.with_layout("- 智能汇总：姓名 | 分析").is_err());
+        assert!(
+            Plan::parse(CONTENT, rules)
+                .unwrap()
+                .with_layout(" *  提取[姓名]：其他 | 重新取值")
+                .is_err()
+        );
     }
     #[test]
     fn rejects_ambiguous_rules() {

@@ -109,6 +109,11 @@ test("recover reversed names, review conflicting IDs and package corrected value
   await expect(dialog.getByLabel("学号")).toHaveValue("00999");
   await dialog.getByText("确认核对结果").click();
   await page.getByText("生成最终结果", { exact: true }).click();
+  await dialog.getByText("调整本次文件和表格").click();
+  const layout = dialog.getByLabel("本次打包规则");
+  await expect(layout).toHaveValue(/作业清单.xlsx/);
+  expect(await layout.inputValue()).not.toContain("提取");
+  await layout.fill((await layout.inputValue()).replace("作业清单.xlsx","核对清单.xlsx"));
   await dialog.getByText("确认生成", { exact: true }).click();
   const downloaded = page.waitForEvent("download");
   await page.getByText("下载压缩包", { exact: true }).click({ timeout: 18000 });
@@ -118,11 +123,15 @@ test("recover reversed names, review conflicting IDs and package corrected value
     "许文林 000001234567890.zip",
   );
   expect(strFromU8(entries["二班/张三-00999.pdf"])).toBe("张三===00999.pdf");
-  const sheet = unzipSync(entries["作业清单.xlsx"]);
+  const sheet = unzipSync(entries["核对清单.xlsx"]);
   const cells = strFromU8(sheet["xl/worksheets/sheet1.xml"]);
   expect(cells).toContain("许文琳");
   expect(cells).toContain("000001234567890");
   expect(cells).toContain("00999");
+  await rows.last().getByRole("button").click();
+  await dialog.getByLabel("姓名").fill("许文林");
+  await dialog.getByText("确认核对结果").click();
+  await expect(page.getByText("下载旧版压缩包")).toBeVisible();
 });
 test("mobile guide, natural language and admin access boundary", async ({
   page,

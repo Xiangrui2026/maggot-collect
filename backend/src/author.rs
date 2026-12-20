@@ -28,9 +28,70 @@ pub async fn suggest(State(s): State<App>, u: User, Json(d): Json<RequestPlan>) 
     compile(&model, payload).await
 }
 pub(crate) async fn compile(model: &Model, input: Value) -> Reply {
+    let result = request(model, include_str!("prompts/author.md"), input).await?;
+    validate(&result)
+}
+
+#[derive(Deserialize)]
+pub struct LayoutRequest {
+    layout: String,
+    instruction: String,
+}
+
+pub async fn suggest_layout(
+    State(s): State<App>,
+    u: User,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(d): Json<LayoutRequest>,
+) -> Reply {
+    s.limits.rate.check(format!("suggest:{}", u.sub), 6)?;
+    check(
+        (1..=2000).contains(&d.instruction.trim().chars().count()) && d.layout.len() <= 8192,
+        "打包要求为 1–2000 字，原规则最多 8 KiB",
+    )?;
+    let raw: String = sqlx::query_scalar("SELECT plan FROM forms WHERE id=? AND owner=?")
+        .bind(id)
+        .bind(u.sub)
+        .fetch_one(&s.db)
+        .await?;
+    let plan = spec::Plan::from_db(&raw)?;
+    let (model, _) = ai::configured(&s)
+        .await?
+        .ok_or_else(|| Error::bad("AI 暂未配置，可直接编辑打包规则"))?;
+    layout(&model, plan, &d.layout, &d.instruction).await
+}
+
+pub(crate) async fn layout(
+    model: &Model,
+    plan: spec::Plan,
+    rules: &str,
+    instruction: &str,
+) -> Reply {
+    // Only send the column names and kinds needed to write paths and tables.
+    let fields = plan
+        .fields()
+        .map(|f| json!({"name":f.name,"kind":f.kind}))
+        .collect::<Vec<_>>();
+    let payload = json!({"fields":fields,"derived":plan.targets().collect::<Vec<_>>(),"layout":rules,"instruction":instruction});
+    let result = request(model, include_str!("prompts/layout.md"), payload).await?;
+    let v = object(&result)?;
+    if let Some(msg) = v["error"].as_str() {
+        return Err(Error::bad(msg.chars().take(250).collect::<String>()));
+    }
+    let layout = v["layout"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Error::bad("AI 未给出打包方案，原规则已保留"))?;
+    plan.with_layout(layout)?;
+    Ok(Json(
+        json!({"layout":layout,"explanation":v["explanation"].as_str().unwrap_or("请核对新的打包规则").chars().take(500).collect::<String>()}),
+    ))
+}
+
+async fn request(model: &Model, system: &str, input: Value) -> Result<String> {
     let result = model
         .send(
-            include_str!("prompts/author.md"),
+            system,
             Input::text(input.to_string()),
             &Options::default()
                 .allow_gateway_response()
@@ -41,7 +102,7 @@ pub(crate) async fn compile(model: &Model, input: Value) -> Reply {
         )
         .await
         .map_err(|_| Error::bad("AI 整理失败，原始内容已保留，请重试"))?;
-    validate(&result.text)
+    Ok(result.text)
 }
 pub fn object(s: &str) -> Result<Value> {
     let s = s.trim();

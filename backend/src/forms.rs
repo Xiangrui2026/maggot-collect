@@ -122,7 +122,7 @@ pub async fn source(State(s): State<App>, u: User, Path(id): Path<String>) -> Re
             .fetch_one(&s.db)
             .await?;
     Ok(Json(
-        json!({"title":title,"content":content,"output":output}),
+        json!({"title":title,"content":content,"output":output,"layout":spec::layout_text(&output)}),
     ))
 }
 #[derive(Deserialize)]

@@ -63,7 +63,12 @@
   } } @if(available;as b){
   <div class="card pack-status row between">
     <div>
-      <h3>{{b===current?'最终结果':'上次生成的结果'}} · {{b.upto}} 份</h3>
+      <h3>
+        {{b===current&&!b.stale?'最终结果':'上次生成的结果'}} · {{b.upto}} 份
+      </h3>
+      @if(b.stale){
+      <p class="pending-changes">答卷已修改，请重新生成以包含最新校正。</p>
+      }
       <small
         >{{b.created*1000|date:'yyyy-MM-dd HH:mm'}} ·
         {{size(b.bytes)}}@if(s.rows.length>b.upto){ · 另有
@@ -71,7 +76,7 @@
       >
     </div>
     <a class="primary" [href]="'/api/exports/'+b.id" download
-      ><mc-icon name="download" />下载压缩包</a
+      ><mc-icon name="download" />{{b.stale?'下载旧版压缩包':'下载压缩包'}}</a
     >
   </div>
   }
@@ -140,7 +145,12 @@
   </div>
   @if(dialog){
   <div class="scrim">
-    <section class="modal" role="dialog" aria-modal="true">
+    <section
+      class="modal"
+      [class.layout-modal]="dialog==='generate'&& layout!==undefined"
+      role="dialog"
+      aria-modal="true"
+    >
       <div class="row between">
         <h2>
           {{dialog==='generate'?'生成最终结果':dialog==='delete'?'删除收集器':dialog==='access'?'填写设置':dialog==='source'?'发布规则':'答卷
@@ -199,24 +209,103 @@
         本次打包包含前
         <b>{{expected}}</b> 份答卷。生成成功后会替换之前的压缩包。
       </p>
-      <label for="prompt">附加提示词（可选）</label>
+      @if(layout===undefined){
+      <button
+        class="secondary adjust-btn"
+        [disabled]="planning || pending"
+        (click)="adjust()"
+      >
+        <mc-icon
+          name="folder"
+        />{{planning?"正在读取规则…":"调整本次文件和表格"}}<mc-icon
+          name="right"
+        />
+      </button>
+      } @else{
+      <div class="layout-editor stack">
+        <div class="row between">
+          <label for="layout">本次打包规则</label>
+          <button
+            class="text-btn"
+            [disabled]="planning||pending"
+            (click)="layout=undefined;proposed=undefined;instructions='';actionError=''"
+          >
+            恢复原规则
+          </button>
+        </div>
+        <textarea
+          rows="5"
+          id="layout"
+          [disabled]="planning||!!proposed||pending"
+          [(ngModel)]="layout"
+          spellcheck="false"
+          placeholder="可修改文件、表格、答卷、分包和合包。留空使用默认布局。"
+        ></textarea>
+        <p class="tip">
+          本次调整仅影响下载包，提取、派生及汇总范围沿用发布时的设置。<a
+            routerLink="/docs"
+            target="_blank"
+            >查看语法</a
+          >
+        </p>
+        @if(site.profile().ai){ @if(proposed;as p){
+        <div class="layout-proposal">
+          <h3>AI 建议</h3>
+          <p>{{p.explanation}}</p>
+          <pre>{{p.layout}}</pre>
+          <div class="actions end">
+            <button class="text-btn" (click)="proposed=undefined">
+              放弃建议
+            </button>
+            <button class="secondary" (click)="acceptLayout()">应用建议</button>
+          </div>
+        </div>
+        } @else {
+        <label for="instructions">告诉 AI 怎样整理文件</label>
+        <textarea
+          rows="2"
+          id="instructions"
+          maxlength="2000"
+          [(ngModel)]="instructions"
+          [disabled]="planning||pending"
+          placeholder="例如，把每个班的作业分别打成一个 ZIP，另加一份按姓名、学号排列的名单。"
+        ></textarea>
+        <p class="tip">仅发送字段名与类型、本次打包规则和要求，不发送答卷。</p>
+        <div class="actions end">
+          <button
+            class="secondary"
+            [disabled]="planning||pending||!instructions.trim()"
+            (click)="adjust(true)"
+          >
+            <mc-icon name="spark" />{{planning?'正在设计…':'生成打包建议'}}
+          </button>
+        </div>
+        } }
+      </div>
+      } @if(s.ai.length&&site.profile().ai){
+      <label class="checkbox"
+        ><input
+          type="checkbox"
+          [(ngModel)]="skipAI"
+        />跳过智能汇总，直接打包</label
+      >
+      } @if(!site.profile().ai){
+      <p class="notice">
+        {{s.ai.length?'AI 暂未配置，本次将跳过智能汇总，':'AI
+        暂未配置，'}}仍可生成统计、表格和文件包。
+      </p>
+      } @else if(!skipAI) {
+      <label for="prompt">最终报告附加提示词（可选）</label>
       <textarea
-        rows="4"
+        rows="3"
         id="prompt"
-        [disabled]="!site.profile().ai"
         [(ngModel)]="prompt"
         maxlength="1000"
-        placeholder="例如：按优先级整理问题，最后列出三条改进建议。"
+        placeholder="例如，按优先级整理问题，最后列出三条改进建议。"
       ></textarea>
-      @if(!site.profile().ai){
-      <p class="notice">
-        {{s.ai.length?'原规则包含智能汇总，请联系 iam-admin
-        配置服务。':'尚未配置 AI。可以直接生成本地统计、表格和打包结果。'}}
-      </p>
-      } @else{
       <p class="tip">
-        提示词用于最终报告，不会改变命名与打包规则。{{s.ai.length?'汇总字段为
-        '+s.ai.join('、'):'未指定智能汇总列，仅提供答卷数和文件数。'}}
+        {{s.ai.length?'报告汇总字段为
+        '+s.ai.join('、'):'未指定智能汇总列，填写提示词时仅提供答卷数和文件数。'}}
       </p>
       }
       <label class="checkbox"
@@ -224,7 +313,7 @@
       >
       <button
         class="primary"
-        [disabled]="pending||(!site.profile().ai&&s.ai.length>0)"
+        [disabled]="pending||planning||!!proposed"
         (click)="generate()"
       >
         确认生成

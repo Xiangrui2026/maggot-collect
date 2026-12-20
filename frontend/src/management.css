@@ -266,6 +266,45 @@ progress::-webkit-progress-value {
     display: none;
   }
 }
+.manage .modal {
+  grid-template-columns: minmax(0, 1fr);
+}
+.manage .layout-modal {
+  width: min(660px, 100%);
+}
+.pending-changes {
+  font-size: 13px;
+  color: #a6590c;
+}
+.adjust-btn mc-icon:last-child {
+  margin-left: auto;
+}
+.layout-editor {
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: 12px;
+  padding: 16px;
+  background: #f5f7fc;
+  gap: 9px;
+}
+.layout-editor label {
+  font-weight: 600;
+}
+.layout-editor #layout {
+  line-height: 1.75;
+  font-size: 13px;
+  font-family: ui-monospace, monospace;
+}
+.layout-proposal {
+  color: #284274;
+  background: #fff;
+  border: 1px solid #d4e1fd;
+  padding: 13px;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.layout-proposal pre {
+  margin-block: 8px;
+}
 .origin,
 .candidate {
   padding: 3px 8px;

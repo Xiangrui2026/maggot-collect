@@ -25,6 +25,7 @@ pub struct Export {
     pub progress: i64,
     pub note: String,
     pub bytes: Option<i64>,
+    pub stale: bool,
 }
 pub async fn status(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
     let (title, active, plan, protected): (String, bool, String, bool) = sqlx::query_as(
@@ -35,7 +36,11 @@ pub async fn status(State(s): State<App>, u: User, Path(id): Path<String>) -> Re
     .fetch_one(&s.db)
     .await?;
     let rows=sqlx::query_as::<_,Item>("SELECT id,seq,submitted,bytes,state,progress,note FROM responses WHERE form=? ORDER BY seq DESC").bind(&id).fetch_all(&s.db).await?;
-    let exports=sqlx::query_as::<_,Export>("SELECT id,upto,created,state,progress,note,bytes FROM exports WHERE form=? ORDER BY rowid DESC LIMIT 10").bind(&id).fetch_all(&s.db).await?;
+    let exports=sqlx::query_as::<_,Export>(
+        "SELECT id,upto,created,state,progress,note,bytes,stale FROM exports WHERE form=?1
+         AND (state='done' OR rowid IN (SELECT rowid FROM exports WHERE form=?1 ORDER BY rowid DESC LIMIT 10))
+         ORDER BY rowid DESC"
+    ).bind(&id).fetch_all(&s.db).await?;
     let p = Plan::from_db(&plan)?;
     Ok(Json(
         json!({"title":title,"active":active,"protected":protected,"rows":rows,"exports":exports,"targets":p.targets().collect::<Vec<_>>(),"ai":p.ai_fields()}),
@@ -69,12 +74,12 @@ pub async fn edit(
     Json(edit): Json<Edit>,
 ) -> Reply {
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
-    let (plan,state,form):(String,String,String)=sqlx::query_as("SELECT f.plan,r.state,r.form FROM forms f JOIN responses r ON f.id=r.form WHERE f.owner=? AND r.id=?")
+    let (plan,state,form,seq,derived):(String,String,String,i64,String)=sqlx::query_as("SELECT f.plan,r.state,r.form,r.seq,r.derived FROM forms f JOIN responses r ON f.id=r.form WHERE f.owner=? AND r.id=?")
         .bind(&u.sub).bind(&id).fetch_one(&mut *tx).await?;
     let busy: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM exports WHERE form=? AND state IN ('running','queued'))",
     )
-    .bind(form)
+    .bind(&form)
     .fetch_one(&mut *tx)
     .await?;
     check(!busy, "生成结果期间不能修改答卷")?;
@@ -91,10 +96,18 @@ pub async fn edit(
                     .all(|key| values.get(key).is_some_and(|v| process::valid_value(v))),
             "请完整填写每个待核对的列，每列最多 300 字",
         )?;
+        let revised = json!(values).to_string();
+        if derived != revised {
+            sqlx::query("UPDATE exports SET stale=1 WHERE form=? AND state='done' AND upto>=?")
+                .bind(&form)
+                .bind(seq)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query(
             "UPDATE responses SET derived=?,evidence='{}',state='done',progress=100,note='已人工核对' WHERE id=?",
         )
-        .bind(json!(values).to_string())
+        .bind(revised)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -118,6 +131,9 @@ pub struct Generate {
     prompt: String,
     close: bool,
     expected: i64,
+    #[serde(default)]
+    skip_ai: bool,
+    layout: Option<String>,
 }
 pub async fn generate(
     State(s): State<App>,
@@ -134,12 +150,19 @@ pub async fn generate(
         .bind(u.sub)
         .fetch_one(&mut *tx)
         .await?;
-    let plan = Plan::from_db(&raw)?;
+    let mut plan = Plan::from_db(&raw)?;
+    if let Some(layout) = &d.layout {
+        plan = plan.with_layout(layout)?;
+    }
+    if d.skip_ai {
+        check(prompt.is_empty(), "跳过智能汇总时请留空附加提示词")?;
+        plan.ai = None;
+    }
     if !prompt.is_empty() || plan.ai.is_some() {
         let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_config)")
             .fetch_one(&mut *tx)
             .await?;
-        check(ready, "需要整站 AI 配置才能执行智能汇总或附加提示词")?;
+        check(ready, "尚未配置 AI，可勾选跳过智能汇总，直接打包")?;
     }
     let (count, done): (i64, i64) = sqlx::query_as(
         "SELECT count(*),count(*) FILTER (WHERE state='done') FROM responses WHERE form=?",
@@ -153,15 +176,17 @@ pub async fn generate(
         "请先等待所有提交处理完毕，并完成待核对项",
     )?;
     let id = id();
-    let result =
-        sqlx::query("INSERT OR IGNORE INTO exports(id,form,upto,prompt,created) VALUES(?,?,?,?,?)")
-            .bind(&id)
-            .bind(&form)
-            .bind(count)
-            .bind(prompt)
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
+    let result = sqlx::query(
+        "INSERT OR IGNORE INTO exports(id,form,upto,prompt,created,snapshot) VALUES(?,?,?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(&form)
+    .bind(count)
+    .bind(prompt)
+    .bind(now())
+    .bind(json!(plan).to_string())
+    .execute(&mut *tx)
+    .await?;
     check(result.rows_affected() == 1, "正在生成，请稍候")?;
     if d.close {
         sqlx::query("UPDATE forms SET active=0 WHERE id=?")

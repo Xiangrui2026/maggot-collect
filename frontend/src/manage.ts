@@ -20,6 +20,7 @@ interface Row extends Job {
 interface Bundle extends Job {
   created: number;
   upto: number;
+  stale: boolean;
 }
 interface Status {
   title: string;
@@ -57,6 +58,13 @@ export class Manage implements OnInit, OnDestroy {
   size = size;
   password = "";
   prompt = "";
+  skipAI = false;
+  layout?: string;
+  originalLayout = "";
+  instructions = "";
+  proposed?: { layout: string; explanation: string };
+  planning = false;
+  private requestID = 0;
   close = true;
   expected = 0;
   checkName = "";
@@ -151,6 +159,13 @@ export class Manage implements OnInit, OnDestroy {
     this.dialog = what;
     this.password = "";
     this.prompt = "";
+    this.skipAI = !this.site.profile().ai;
+    this.layout = undefined;
+    this.originalLayout = "";
+    this.instructions = "";
+    this.planning = false;
+    this.proposed = undefined;
+    this.requestID++;
     this.checkName = "";
     this.close = true;
     this.expected = this.status?.rows.length || 0;
@@ -188,7 +203,8 @@ export class Manage implements OnInit, OnDestroy {
     this.detail = undefined;
     this.show("detail");
     try {
-      this.detail = await call<Detail>("responses/" + row.id);
+      const d = await call<Detail>("responses/" + row.id);
+      if (row.id === this.row?.id && this.dialog === "detail") this.detail = d;
     } catch (e) {
       this.actionError = message(e);
     }
@@ -204,11 +220,46 @@ export class Manage implements OnInit, OnDestroy {
       retry ? "已重新排队" : "已保存核对结果",
     );
   }
+  async adjust(useModel = false) {
+    if (this.planning || this.pending) return;
+    this.actionError = "";
+    this.planning = true;
+    const id = ++this.requestID;
+    try {
+      if (useModel) {
+        const suggestion = await call<{ layout: string; explanation: string }>(
+          "forms/" + this.id + "/suggest-layout",
+          { layout: this.layout, instruction: this.instructions.trim() },
+        );
+        if (this.requestID === id) this.proposed = suggestion;
+      } else {
+        const source = await call<{ layout: string }>("forms/" + this.id);
+        if (this.requestID === id)
+          this.originalLayout = this.layout = source.layout;
+      }
+    } catch (e) {
+      if (this.requestID === id) this.actionError = message(e);
+    } finally {
+      if (this.requestID === id) this.planning = false;
+    }
+  }
+  acceptLayout() {
+    if (!this.proposed) return;
+    this.layout = this.proposed.layout;
+    this.proposed = undefined;
+    this.instructions = "";
+  }
   generate() {
+    if (this.instructions.trim()) {
+      this.actionError = "请先生成并应用打包建议，或清空尚未使用的要求。";
+      return;
+    }
     this.act(
       () =>
         call("forms/" + this.id + "/generate", {
-          prompt: this.prompt,
+          prompt: this.skipAI ? "" : this.prompt,
+          skip_ai: this.skipAI,
+          layout: this.layout === this.originalLayout ? undefined : this.layout,
           close: this.close,
           expected: this.expected,
         }),

@@ -115,6 +115,39 @@ def exercise():
     call(base,{"active":True,"password":""},method="PATCH")
     call("fill/"+form+"/unlock",{},user="")
     call(base,method="DELETE")
+    # A collector with an AI summary remains downloadable while a provider is offline.
+    fixed="- 提取[文件]：学号,姓名 | 模板 {学号}_{姓名}\n- 智能汇总：班级 | 汇总分布"
+    initial="- 文件：普通/{原名}\n- 表格：汇总.xlsx"
+    form=call("forms",{"title":"归档","content":"- 班级 [文本]*\n- 文件 [文件]*","output":fixed+"\n"+initial})["id"]
+    base="forms/"+form
+    assert call(base)["layout"]==initial
+    ticket=call("fill/"+form+"/unlock",{},user="")
+    assert ticket["aiFields"]==["班级"]
+    send(form,ticket["token"],{"班级":"一班"},[("文件","张三 00123.txt",b"example")])
+    row=wait(base+"/status",lambda s:s["rows"][0]["state"]=="done")["rows"][0]
+    opts={"close":False,"expected":1,"prompt":""}
+    call(base+"/generate",opts,status=422)
+    opts["skip_ai"]=True
+    for forbidden in ["- 派生[班级]：其他 | 概述","- 智能汇总：班级 | 新要求","- 文件：../{原名}"]:
+        call(base+"/generate",{**opts,"layout":forbidden},status=422)
+    changed="- 合包[文件]：合集/{班级}.zip\n- 文件：{学号}-{姓名}.{扩展名}\n- 表格：成绩.csv | 姓名,学号"
+    call(base+"/generate",{**opts,"layout":changed})
+    st=wait(base+"/status",lambda s:s["exports"][0]["state"] in ("done","failed"))
+    pack=st["exports"][0]
+    assert pack["state"]=="done" and not pack["stale"] and st["active"],st
+    z=call("exports/"+pack["id"])
+    assert "智能汇总.txt" not in z.namelist() and b"00123" in z.read("成绩.csv")
+    assert zipfile.ZipFile(io.BytesIO(z.read("合集/一班.zip"))).read("00123-张三.txt")==b"example"
+    assert call(base)["output"]==fixed+"\n"+initial
+    call("responses/"+row["id"],{"values":{"姓名":"李四","学号":"00123"}},method="PATCH")
+    assert call(base+"/status")["exports"][0]["stale"]
+    call(base+"/generate",opts)
+    st=wait(base+"/status",lambda s:s["exports"][0]["state"]=="done")
+    assert not st["exports"][0]["stale"]
+    assert "普通/张三 00123.txt" in call("exports/"+st["exports"][0]["id"]).namelist()
+    call("exports/"+pack["id"],status=404)
+    call(base,method="DELETE")
+    print("One-off export layout, offline fallback, immutable processing scope and stale results verified")
     draft["password"]="test123"
     print("IAM isolation, all field types, review, progress, CSV/XLSX and nested ZIP verified")
     if os.getenv("SKIP_LARGE"):
