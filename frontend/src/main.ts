@@ -25,6 +25,10 @@ bootstrapApplication(App, {
           path: "settings",
           loadComponent: () => import("./settings").then((m) => m.Settings),
         },
+        {
+          path: "docs",
+          loadComponent: () => import("./docs").then((m) => m.Docs),
+        },
         { path: "**", redirectTo: "" },
       ],
       withInMemoryScrolling({

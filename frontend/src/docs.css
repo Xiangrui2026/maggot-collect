@@ -1,0 +1,121 @@
+.guide-layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.guide-menu {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 16px;
+  padding: 16px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+.toc {
+  display: grid;
+  gap: 3px;
+}
+.toc a {
+  color: #43536f;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.toc a:hover {
+  background: var(--tint);
+  color: var(--blue);
+}
+.docs article {
+  padding: 0 clamp(18px, 4vw, 48px);
+}
+.docs article section {
+  padding: 32px 0;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 15px;
+  grid-template-columns: minmax(0, 1fr);
+  scroll-margin-top: 10px;
+}
+.docs article section:last-child {
+  border-bottom: 0;
+}
+.docs h2 {
+  font-size: 21px;
+}
+.docs .markdown {
+  color: #374763;
+  line-height: 1.95;
+  font-size: 14.5px;
+}
+.docs .markdown p + p,
+.docs .markdown table,
+.docs .markdown ul,
+.docs .markdown ol {
+  margin-top: 12px;
+}
+.docs .markdown table {
+  width: 100%;
+  min-width: 380px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  margin-bottom: 12px;
+}
+.docs .markdown th {
+  background: #f4f7fc;
+  text-align: left;
+}
+.docs .markdown td,
+.docs .markdown th {
+  padding: 9px 11px;
+}
+.docs code {
+  background: #f0f3fd;
+  color: #344e9b;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.snippet {
+  background: #f5f7fc;
+  position: relative;
+  border: 1px solid #e0e6f2;
+  border-radius: 11px;
+}
+.snippet button {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+}
+.snippet pre {
+  padding: 19px 70px 19px 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.85;
+  color: #335084;
+  font-size: 13.5px;
+}
+@media (max-width: 850px) {
+  .guide-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 15px;
+  }
+  .guide-menu {
+    position: static;
+    gap: 10px;
+  }
+  .toc {
+    display: flex;
+    overflow: auto;
+    white-space: nowrap;
+  }
+  .guide-menu > a {
+    display: none;
+  }
+  .snippet pre {
+    padding: 38px 14px 14px;
+  }
+  .docs h2 {
+    font-size: 18px;
+  }
+}
