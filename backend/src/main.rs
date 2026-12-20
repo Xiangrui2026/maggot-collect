@@ -1,6 +1,7 @@
 mod ai;
 mod auth;
 mod error;
+mod storage;
 use auth::User;
 use axum::{
     Json, Router,
@@ -43,6 +44,7 @@ struct Service {
     client: reqwest::Client,
     flows: std::sync::Mutex<auth::Flows>,
     vault: ai::Vault,
+    objects: storage::Store,
 }
 type App = Arc<Service>;
 
@@ -75,6 +77,7 @@ async fn headers(r: Request, next: Next) -> Response {
     response
 }
 async fn health(State(s): State<App>) -> Reply {
+    s.objects.check(0).await?;
     sqlx::query("SELECT 1 FROM forms LIMIT 1")
         .execute(&s.db)
         .await?;
@@ -177,6 +180,11 @@ async fn main() -> anyhow::Result<()> {
             .build()?,
         flows: Default::default(),
         vault: ai::Vault::load(dev)?,
+        objects: storage::Local::connect(
+            &dir.join("objects"),
+            if dev { 0 } else { 1024 * 1024 * 1024 },
+        )
+        .await?,
     });
     let addr = if dev {
         "127.0.0.1:8096"
