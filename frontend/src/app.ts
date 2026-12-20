@@ -38,8 +38,7 @@ import { Icon } from "./icon";
               <button class="user-btn" (click)="menu = !menu">
                 <span class="avatar">{{
                   u.name.substring(0, 1).toUpperCase()
-                }}</span
-                ><span class="username">{{ u.name }}</span
+                }}</span><span class="username">{{ u.name }}</span
                 ><mc-icon name="down" />
               </button>
               @if (menu) {

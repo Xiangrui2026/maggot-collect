@@ -1,4 +1,5 @@
 @import "./workspace.css";
+@import "./management.css";
 :root {
   --ink: #182339;
   --muted: #6c7890;

@@ -139,7 +139,9 @@ export class EditorPage implements OnInit, OnDestroy {
   private timer?: number;
   private version = 0;
   ngOnInit() {
-    if (this.route.snapshot.queryParamMap.has("resetPassword")) this.notice="登录成功。密码未保存在草稿中，请重新设置，留空将允许持链接填写。";
+    if (this.route.snapshot.queryParamMap.has("resetPassword"))
+      this.notice =
+        "登录成功。密码未保存在草稿中，请重新设置，留空将允许持链接填写。";
     try {
       const s = sessionStorage.getItem(draftKey);
       if (s) {
@@ -252,7 +254,7 @@ export class EditorPage implements OnInit, OnDestroy {
     this.popup = "";
     this.mobile = false;
     if (!this.site.profile().user) {
-      login(this.password ? "/?resetPassword=1":"/");
+      login(this.password ? "/?resetPassword=1" : "/");
       return;
     }
     this.busy = true;
@@ -275,7 +277,7 @@ export class EditorPage implements OnInit, OnDestroy {
         password: this.password,
       });
       this.published = result.id;
-      this.protectedForm=!!this.password;
+      this.protectedForm = !!this.password;
       this.password = "";
       sessionStorage.removeItem(draftKey);
       this.saved = false;

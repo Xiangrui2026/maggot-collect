@@ -1,0 +1,284 @@
+<main class="page manage">
+  <a class="row crumb" routerLink="/mine"><mc-icon name="back" />我的收集器</a>
+  @if(!site.loaded()){
+  <p>正在检查身份…</p>
+  } @else if(!site.profile().user){
+  <div class="card pad center">
+    <h2>请先登录发布者账号</h2>
+    <button class="primary" (click)="site.login()">IAM 登录</button>
+  </div>
+  } @if(error){
+  <p role="alert" class="error banner">
+    {{error}} <button class="text-btn" (click)="refresh()">重试</button>
+  </p>
+  } @if(status;as s){
+  <div class="titlebar">
+    <div class="row">
+      <h1>{{s.title}}</h1>
+      <span class="badge" [class.off]="!s.active"
+        >{{s.active?'收集中':'已暂停'}}</span
+      >
+    </div>
+    <div class="actions">
+      <button class="secondary" (click)="view()">
+        <mc-icon name="code" />查看规则
+      </button>
+      <button class="secondary" (click)="show('access')">
+        <mc-icon name="lock" />填写设置
+      </button>
+      <button class="primary" (click)="site.copy(link)">
+        <mc-icon name="link" />复制填写链接
+      </button>
+    </div>
+  </div>
+  <section class="card overview">
+    <div class="metrics">
+      <div><span>答卷总数</span><b>{{s.rows.length}}</b></div>
+      <div><span>已完成</span><b>{{done}}</b></div>
+      <div><span>处理中</span><b>{{s.rows.length-done-issues}}</b></div>
+      <div [class.red]="issues"><span>需处理</span><b>{{issues}}</b></div>
+    </div>
+    <div class="package-cta">
+      <button
+        class="primary"
+        [disabled]="!done||done!==s.rows.length||exporting"
+        (click)="show('generate')"
+      >
+        <mc-icon name="box" />生成最终结果
+      </button>
+      <small
+        >{{exporting?'生成中，离开页面后仍会继续':!s.rows.length?'等待第一份答卷':issues?'请先核对或重试异常答卷':done!==s.rows.length?'正在处理答卷':'可补充最终汇总提示词'}}</small
+      >
+    </div>
+  </section>
+  @if(current;as b){ @if(b.state!=='done'){
+  <section class="card pack-status stack">
+    <div class="row between">
+      <h3>结果包 · {{labels[b.state]}}</h3>
+      <b>{{b.progress}}%</b>
+    </div>
+    <progress max="100" [value]="b.progress"></progress>
+    <p [class.error]="b.state==='failed'">{{b.note||'正在排队'}}</p>
+  </section>
+  } } @if(available;as b){
+  <div class="card pack-status row between">
+    <div>
+      <h3>{{b===current?'最终结果':'上次生成的结果'}} · {{b.upto}} 份</h3>
+      <small
+        >{{b.created*1000|date:'yyyy-MM-dd HH:mm'}} ·
+        {{size(b.bytes)}}@if(s.rows.length>b.upto){ · 另有
+        {{s.rows.length-b.upto}} 份新答卷}</small
+      >
+    </div>
+    <a class="primary" [href]="'/api/exports/'+b.id" download
+      ><mc-icon name="download" />下载压缩包</a
+    >
+  </div>
+  }
+  <section class="card progress-list">
+    <div class="bar">
+      <h2>答卷进度</h2>
+      <div class="row">
+        <select
+          aria-label="筛选进度"
+          [(ngModel)]="filter"
+          (ngModelChange)="page=0"
+        >
+          <option>全部</option>
+          <option>处理中</option>
+          <option>需处理</option>
+          <option>已完成</option>
+        </select>
+        <button class="icon-btn" title="刷新" (click)="refresh()">
+          <mc-icon name="refresh" />
+        </button>
+      </div>
+    </div>
+    @for(r of visible;track r.id){
+    <div class="job">
+      <div>
+        <b>答卷 #{{r.seq}}</b
+        ><small
+          >{{r.submitted*1000|date:'MM-dd HH:mm:ss'}} · {{size(r.bytes)}}</small
+        >
+      </div>
+      <div class="meter" [class.warn]="['review','failed'].includes(r.state)">
+        <div class="row between">
+          <span>{{labels[r.state]}}</span><span>{{r.progress}}%</span>
+        </div>
+        <progress max="100" [value]="r.progress"></progress>
+      </div>
+      <div class="muted note">{{r.note||'等待处理'}}</div>
+      <button class="text-btn" (click)="inspect(r)">
+        {{r.state==='review'?'核对':r.state==='failed'?'处理':'查看'}}<mc-icon
+          name="right"
+        />
+      </button>
+    </div>
+    }@empty{
+    <div class="center pad muted">
+      {{s.rows.length?'没有符合条件的答卷':'复制填写链接发给参与者，提交后将在这里自动处理。'}}
+    </div>
+    } @if(filtered.length>25){
+    <div class="actions pad end">
+      <button class="secondary" (click)="page=page-1" [disabled]="!page">
+        上一页</button
+      >第 {{page+1}} 页<button
+        class="secondary"
+        (click)="page=page+1"
+        [disabled]="(page+1)*25>=filtered.length"
+      >
+        下一页
+      </button>
+    </div>
+    }
+  </section>
+  <div class="row between footnote">
+    <a [href]="link" target="_blank"
+      >打开填写页 · {{s.protected?'需要密码':'免密填写'}}</a
+    ><button class="text-btn red" (click)="show('delete')">删除收集器</button>
+  </div>
+  @if(dialog){
+  <div class="scrim">
+    <section class="modal" role="dialog" aria-modal="true">
+      <div class="row between">
+        <h2>
+          {{dialog==='generate'?'生成最终结果':dialog==='delete'?'删除收集器':dialog==='access'?'填写设置':dialog==='source'?'发布规则':'答卷
+          #'+row?.seq}}
+        </h2>
+        <button
+          class="icon-btn"
+          [disabled]="pending"
+          (click)="dialog=''"
+          aria-label="关闭"
+        >
+          <mc-icon name="close" />
+        </button>
+      </div>
+      @switch(dialog){ @case('access'){
+      <div class="row between">
+        <span>当前{{s.active?'正在收集':'已暂停收集'}}</span
+        ><button class="secondary" (click)="update(!s.active)">
+          {{s.active?'暂停收集':'恢复收集'}}
+        </button>
+      </div>
+      <label for="newpass">{{s.protected?'更换填写密码':'设置填写密码'}}</label>
+      <input
+        id="newpass"
+        type="password"
+        [(ngModel)]="password"
+        maxlength="128"
+        placeholder="4–128 个字符"
+        autocomplete="new-password"
+      />
+      <p class="muted">
+        更改设置后，已打开页面的填写者需要重新验证。取消密码后，任何获得链接的人都可以提交。
+      </p>
+      <div class="actions end">
+        @if(s.protected){<button
+          class="secondary"
+          (click)="update(s.active,'')"
+        >
+          取消密码</button
+        >}<button
+          class="primary"
+          [disabled]="pending||password.length<4"
+          (click)="update(s.active,password)"
+        >
+          保存密码
+        </button>
+      </div>
+      } @case('source'){ @if(source;as v){
+      <h3>收集内容</h3>
+      <pre>{{v.content}}</pre>
+      <h3>输出内容</h3>
+      <pre>{{v.output||'默认规则'}}</pre>
+      <button class="primary" (click)="fork()">复制为新草稿</button>} }
+      @case('generate'){
+      <p>
+        本次打包包含前
+        <b>{{expected}}</b> 份答卷。生成成功后会替换之前的压缩包。
+      </p>
+      <label for="prompt">附加提示词（可选）</label>
+      <textarea
+        rows="4"
+        id="prompt"
+        [disabled]="!site.profile().ai"
+        [(ngModel)]="prompt"
+        maxlength="1000"
+        placeholder="例如：按优先级整理问题，最后列出三条改进建议。"
+      ></textarea>
+      @if(!site.profile().ai){
+      <p class="notice">
+        {{s.ai.length?'原规则包含智能汇总，请联系 iam-admin
+        配置服务。':'尚未配置 AI。可以直接生成本地统计、表格和打包结果。'}}
+      </p>
+      } @else{
+      <p class="tip">
+        提示词用于最终报告，不会改变命名与打包规则。{{s.ai.length?'汇总字段为
+        '+s.ai.join('、'):'未指定智能汇总列，仅提供答卷数和文件数。'}}
+      </p>
+      }
+      <label class="checkbox"
+        ><input type="checkbox" [(ngModel)]="close" />同时暂停接收新答卷</label
+      >
+      <button
+        class="primary"
+        [disabled]="pending||(!site.profile().ai&&s.ai.length>0)"
+        (click)="generate()"
+      >
+        确认生成
+      </button>
+      } @case('delete'){
+      <p class="error">
+        将删除全部答卷、附件和结果包，无法撤销。请先下载需要保留的数据。
+      </p>
+      <label for="nameCheck">输入「{{s.title}}」确认</label
+      ><input id="nameCheck" [(ngModel)]="checkName" />
+      <button
+        class="danger"
+        [disabled]="pending||checkName!==s.title"
+        (click)="remove()"
+      >
+        永久删除
+      </button>
+      } @case('detail'){ @if(detail;as d){
+      <div class="answers">
+        @for(item of d.answers|keyvalue;track item.key){
+        <div>
+          <b>{{item.key}}</b>
+          <p>{{item.value||'未填写'}}</p>
+        </div>
+        }
+      </div>
+      @if(s.targets.length){
+      <h3>提取与派生结果</h3>
+      @for(k of s.targets;track k){<label class="stack"
+        >{{k}}<input
+          [(ngModel)]="d.derived[k]"
+          maxlength="300"
+          [disabled]="!!exporting" /></label
+      >}}
+      <div class="actions end">
+        @if(row?.state==='review'||row?.state==='failed'){<button
+          [disabled]="pending"
+          class="secondary"
+          (click)="edit(true)"
+        >
+          重新处理</button
+        >}
+        @if(s.targets.length&&(row?.state==='review'||row?.state==='done')){<button
+          class="primary"
+          (click)="edit(false)"
+          [disabled]="pending||exporting"
+        >
+          确认核对结果</button
+        >}
+      </div>
+      } } } @if(actionError){
+      <p role="alert" class="error">{{actionError}}</p>
+      }
+    </section>
+  </div>
+  } }
+</main>

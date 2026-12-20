@@ -13,6 +13,18 @@ bootstrapApplication(App, {
           path: "f/:id",
           loadComponent: () => import("./fill").then((m) => m.Fill),
         },
+        {
+          path: "mine",
+          loadComponent: () => import("./mine").then((m) => m.Mine),
+        },
+        {
+          path: "manage/:id",
+          loadComponent: () => import("./manage").then((m) => m.Manage),
+        },
+        {
+          path: "settings",
+          loadComponent: () => import("./settings").then((m) => m.Settings),
+        },
         { path: "**", redirectTo: "" },
       ],
       withInMemoryScrolling({

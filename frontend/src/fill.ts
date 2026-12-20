@@ -48,8 +48,11 @@ import { Icon } from "./icon";
           </div>
         </div>
       }
-      @if (!token&&!protectedForm) {
-        <div class="card pad stack"><p class="error">{{error}}</p><button class="primary" (click)="ngOnInit()">重新获取填写权限</button></div>
+      @if (!token && !protectedForm) {
+        <div class="card pad stack">
+          <p class="error">{{ error }}</p>
+          <button class="primary" (click)="ngOnInit()">重新获取填写权限</button>
+        </div>
       } @else if (!token) {
         <div [class.scrim]="blocks.length">
           <section class="card gate">
@@ -104,7 +107,7 @@ export class Fill implements OnInit, OnDestroy {
   id = inject(ActivatedRoute).snapshot.paramMap.get("id")!;
   title = "";
   open = false;
-  protectedForm=true;
+  protectedForm = true;
   loading = true;
   token = "";
   password = "";
@@ -118,13 +121,15 @@ export class Fill implements OnInit, OnDestroy {
   @ViewChild("form") form?: Fields;
   async ngOnInit() {
     try {
-      const d = await call<{ title: string; active: boolean; protected:boolean }>(
-        "fill/" + this.id,
-      );
+      const d = await call<{
+        title: string;
+        active: boolean;
+        protected: boolean;
+      }>("fill/" + this.id);
       this.title = d.title;
       this.open = d.active;
-      this.protectedForm=d.protected;
-      if(this.open&&!this.protectedForm)await this.unlock();
+      this.protectedForm = d.protected;
+      if (this.open && !this.protectedForm) await this.unlock();
       document.title = d.title + " · Maggot Collect";
     } catch (e) {
       this.error = message(e);
