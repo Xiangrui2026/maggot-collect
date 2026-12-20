@@ -6,7 +6,10 @@
   <div class="titlebar">
     <div class="row">
       <h1>新建收集器</h1>
-      @if(saved){<span class="saved"><mc-icon name="check" /> 草稿已保存</span>}
+      @if(previous){<button class="text-btn" (click)="undo()">撤销替换</button>}
+      @else if(saved){<span class="saved"
+        ><mc-icon name="check" /> 草稿已保存</span
+      >}
     </div>
     <div class="actions">
       <div class="relative" (click)="$event.stopPropagation()">
@@ -79,7 +82,7 @@
             class="contentbox"
             field="content"
             label="收集内容"
-            hint="输入说明，或点击「插入字段」"
+            hint="直接写想收集的内容，再点 AI 智能编排；也可手动插入字段。"
             [(value)]="d.content"
             (valueChange)="changed()"
           />
@@ -107,7 +110,7 @@
             class="outputbox"
             field="output"
             label="输出内容"
-            hint="留空将生成默认的 Excel 汇总与附件目录"
+            hint="可以直接描述打包和汇总要求。留空使用默认规则。"
             [(value)]="d.output"
             (valueChange)="changed()"
           />
@@ -138,7 +141,12 @@
           </div>
         </div>
         @if(error){
-        <p role="alert" class="error">{{error}}</p>
+        <p class="tip">
+          {{error}} ·
+          <button class="text-btn" (click)="$event.stopPropagation();aiStart()">
+            交给 AI 整理
+          </button>
+        </p>
         } @if(!error&&needsAI&&!site.profile().ai){
         <p class="notice">
           整站 AI 尚未配置。涉及 AI
@@ -159,7 +167,18 @@
         </div>
       </div>
       @if(error){
-      <div class="error preview-error">{{error}}</div>
+      <div class="pad stack">
+        <h3>整理为表单</h3>
+        <p class="muted">
+          可直接在编辑区写普通文字，用 AI
+          转换成字段和输出规则。也可以手动插入字段。
+        </p>
+        <button class="ai-btn" (click)="$event.stopPropagation();aiStart()">
+          <mc-icon name="spark" />根据当前文字编排
+        </button>
+        <p class="tip">{{error}}</p>
+        <a routerLink="/docs">查看语法和示例</a>
+      </div>
       } @if(plan;as p){ @if(pane==='form'){
       <div class="preview-body">
         <mc-fields [title]="d.title" [blocks]="p.blocks" [preview]="true" />
@@ -202,11 +221,31 @@
       </button>
     </div>
     <p class="muted">
-      写下希望收集的内容或整理方式，AI 会生成可修改的
-      Markdown。只发送当前标题、两段 Markdown 和编排要求。
+      写下需求，或直接让 AI
+      整理编辑区里的文字。只发送当前方案、近期要求和本次指令，不发送密码或已提交的答卷。
     </p>
+    @if(history.length){
+    <div class="chat-history">
+      @for(item of history;track $index){
+      <p>{{item}}</p>
+      }
+    </div>
+    } @if(suggestion;as v){
+    <div class="ai-reply"><mc-icon name="spark" />{{v.explanation}}</div>
+    <details open>
+      <summary>{{v.title}} · 查看方案</summary>
+      <h4>收集内容</h4>
+      <pre>{{v.content}}</pre>
+      <h4>输出内容</h4>
+      <pre>{{v.output||'默认规则'}}</pre>
+    </details>
+    @if(v.fields.length){
+    <p class="notice">自动处理的字段：{{v.fields.join('、')}}</p>
+    } }
     <textarea
-      rows="5"
+      aria-label="编排要求"
+      [disabled]="generating"
+      [rows]="suggestion?3:5"
       [(ngModel)]="instruction"
       maxlength="2000"
       placeholder="从文件名里提取姓名和学号，重命名为姓名-学号。把每个人的简历和作品打成一个包，再按班级归档。"
@@ -219,23 +258,29 @@
         >前往配置</a
       >}
     </div>
-    } @if(suggestion;as v){
-    <h3>{{v.title}}</h3>
-    <pre>{{v.content}}</pre>
-    <pre>{{v.output}}</pre>
-    @if(v.fields.length){
-    <p class="notice">涉及自动处理的字段：{{v.fields.join('、')}}</p>
-    }} @if(aiError){
+    } @if(aiError){
     <p class="error">{{aiError}}</p>
     }
     <div class="actions end">
+      @if(suggestion){<button
+        class="text-btn"
+        [disabled]="generating"
+        (click)="resetChat()"
+      >
+        重新开始</button
+      >}
       <button
         [class]="suggestion?'secondary':'primary'"
-        (click)="suggest()"
-        [disabled]="generating||!instruction.trim()||!site.profile().ai"
+        (click)="aiStart();suggest()"
+        [disabled]="generating||!site.profile().ai||(!!suggestion&&!instruction.trim())"
       >
-        {{generating?'编排中…':suggestion?'重新生成':'生成方案'}}</button
-      >@if(suggestion){<button class="primary" (click)="use()">应用方案</button
+        {{generating?'编排中…':suggestion?'继续修改':'生成方案'}}</button
+      >@if(suggestion){<button
+        class="primary"
+        [disabled]="generating"
+        (click)="use()"
+      >
+        应用方案</button
       >}
     </div>
   </section>

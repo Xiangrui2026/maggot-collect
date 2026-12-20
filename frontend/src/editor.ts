@@ -133,7 +133,29 @@ export class EditorPage implements OnInit, OnDestroy {
   error = "";
   notice = "";
   instruction = "";
-  suggestion?: Draft & { fields: string[] };
+  suggestion?: Draft & { fields: string[]; explanation: string };
+  history: string[] = [];
+  previous?: Draft;
+  aiStart() {
+    this.popup = "ai";
+    this.aiError = "";
+    if (!this.suggestion && !this.instruction.trim())
+      this.instruction =
+        "请根据收集内容和输出内容里的描述整理表单，保留给填写者的说明，检查打包和汇总要求。";
+  }
+  resetChat() {
+    this.history = [];
+    this.suggestion = undefined;
+    this.aiError = "";
+    this.instruction = "";
+  }
+  undo() {
+    if (this.previous) {
+      this.d = this.previous;
+      this.previous = undefined;
+      this.changed();
+    }
+  }
   generating = false;
   aiError = "";
   private timer?: number;
@@ -151,6 +173,12 @@ export class EditorPage implements OnInit, OnDestroy {
     } catch {}
     if (this.route.snapshot.queryParamMap.get("login") === "failed")
       this.notice = "IAM 登录未完成，请重新登录。";
+    if (this.route.snapshot.queryParamMap.has("ai")) {
+      this.aiStart();
+      this.instruction =
+        sessionStorage.getItem("mc-ai-intent") || this.instruction;
+      sessionStorage.removeItem("mc-ai-intent");
+    }
     this.check();
   }
   ngOnDestroy() {
@@ -184,10 +212,15 @@ export class EditorPage implements OnInit, OnDestroy {
         this.error = "";
       }
     } catch (e) {
-      if (v === this.version) this.error = message(e);
+      if (v === this.version) {
+        this.error = message(e);
+        this.plan = undefined;
+      }
     }
   }
   select(i: number) {
+    this.previous = { ...this.d };
+    this.resetChat();
     this.d = { ...(samples[i] || blank) };
     this.password = "";
     this.popup = "";
@@ -261,7 +294,10 @@ export class EditorPage implements OnInit, OnDestroy {
     this.notice = "";
     try {
       await this.check();
-      if (this.error) return;
+      if (this.error) {
+        this.aiStart();
+        return;
+      }
       if (!this.d.title.trim()) {
         document.getElementById("title")?.focus();
         this.notice = "请填写收集标题";
@@ -290,16 +326,24 @@ export class EditorPage implements OnInit, OnDestroy {
   async suggest() {
     if (!this.site.profile().user) {
       this.persist();
-      login("/");
+      sessionStorage.setItem("mc-ai-intent", this.instruction);
+      login("/?ai=1");
       return;
     }
     this.generating = true;
     this.aiError = "";
     try {
+      const { title, content, output } = this.suggestion || this.d;
+      const request = this.instruction.trim();
       this.suggestion = await call("suggest", {
-        ...this.d,
-        instruction: this.instruction,
+        title,
+        content,
+        output,
+        instruction: request,
+        history: this.history.slice(-6),
       });
+      this.history.push(request);
+      this.instruction = "";
     } catch (e) {
       this.aiError = message(e);
     } finally {
@@ -309,10 +353,10 @@ export class EditorPage implements OnInit, OnDestroy {
   use() {
     if (!this.suggestion) return;
     const { content, output, title } = this.suggestion;
+    this.previous = { ...this.d };
     this.d = { title, content, output };
     this.popup = "";
-    this.instruction = "";
-    this.suggestion = undefined;
+    this.resetChat();
     this.changed();
   }
 }

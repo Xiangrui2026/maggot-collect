@@ -8,6 +8,8 @@ pub struct RequestPlan {
     content: String,
     output: String,
     instruction: String,
+    #[serde(default)]
+    history: Vec<String>,
 }
 pub async fn suggest(State(s): State<App>, u: User, Json(d): Json<RequestPlan>) -> Reply {
     s.limits.rate.check(format!("suggest:{}", u.sub), 6)?;
@@ -15,11 +17,14 @@ pub async fn suggest(State(s): State<App>, u: User, Json(d): Json<RequestPlan>) 
         d.instruction.chars().count() <= 2000 && !d.instruction.trim().is_empty(),
         "请输入 1–2000 字的处理要求",
     )?;
+    check(
+        d.history.len() <= 6 && d.history.iter().all(|v| v.chars().count() <= 2000),
+        "对话过长，请应用当前方案后继续",
+    )?;
     let (model, _) = ai::configured(&s)
         .await?
         .ok_or_else(|| Error::bad("请先由 iam-admin 配置整站 AI，或直接填写 Markdown 规则"))?;
-    let payload =
-        json!({"title":d.title,"content":d.content,"output":d.output,"instruction":d.instruction});
+    let payload = json!({"title":d.title,"content":d.content,"output":d.output,"instruction":d.instruction,"prior_requests":d.history});
     compile(&model, payload).await
 }
 async fn compile(model: &Model, input: Value) -> Reply {
@@ -65,7 +70,7 @@ fn validate(s: &str) -> Reply {
     )?;
     let plan = spec::Plan::parse(content, output)?;
     Ok(Json(
-        json!({"title":title,"content":content,"output":output,"fields":plan.disclosures()}),
+        json!({"title":title,"content":content,"output":output,"fields":plan.disclosures(),"explanation":v["explanation"].as_str().unwrap_or("已生成并校验方案，请检查字段和文件结构。").chars().take(800).collect::<String>()}),
     ))
 }
 #[test]

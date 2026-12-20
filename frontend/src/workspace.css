@@ -592,3 +592,33 @@ input[type="checkbox"]:checked:after {
     font-size: 10px;
   }
 }
+.chat-history {
+  display: grid;
+  gap: 7px;
+  max-height: 140px;
+  overflow: auto;
+}
+.chat-history p {
+  justify-self: end;
+  max-width: 92%;
+  border-radius: 12px 12px 3px 12px;
+  padding: 9px 13px;
+  background: #edf3ff;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-reply {
+  color: #424c69;
+  line-height: 1.85;
+}
+.ai-reply mc-icon {
+  margin-right: 8px;
+  color: var(--blue);
+}
+.modal summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+.modal h4 {
+  margin: 10px 0 5px;
+}
