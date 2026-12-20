@@ -1,0 +1,16 @@
+/backend/target/
+/backend/data/
+/data/
+*.env
+.env*
+*.sqlite*
+**/node_modules/
+/frontend/dist/
+/frontend/.angular/
+/frontend/test-results/
+/frontend/playwright-report/
+/.local/
+*.log
+*.pem
+*.key
+.DS_Store
