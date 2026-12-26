@@ -4,17 +4,19 @@ cd /opt/maggot-collect
 umask 077
 exec 9>deploy.lock
 flock -n 9 || exit 0
+# Fetch artifacts for a planned database cutover without starting services.
+stage=
+if [[ ${1:-} == --stage ]]; then
+ stage=${2:?expected revision required}
+ [[ $stage =~ ^[0-9a-f]{40}$ ]]
+else
+ [[ ! -e pg-hold && -e pg-enabled ]] || exit 0
+ grep -q '^COLLECT_DATABASE_URL=postgres' service.env
+fi
 export GIT_TERMINAL_PROMPT=0
 url=https://github.com/Xiangrui2026/maggot-collect.git
 previous=$(cat current 2>/dev/null || true)
-schema() {
- python3 - <<'PY'
-import sqlite3
-with sqlite3.connect('file:data/collect.sqlite?mode=ro',uri=True,timeout=5) as db:
-    print(db.execute('SELECT max(version) FROM _sqlx_migrations WHERE success=1').fetchone()[0])
-PY
-}
-if [[ $previous =~ ^[a-f0-9]{40}$ ]]; then
+if [[ -z $stage && $previous =~ ^[a-f0-9]{40}$ ]]; then
  bash ingress.sh
  if [[ -z $(REVISION="$previous" docker compose ps -q api) ]]; then
   REVISION="$previous" docker compose up -d --wait --pull never
@@ -24,12 +26,14 @@ test -d channel.git || git init -q --bare channel.git
 repo=(git --git-dir=channel.git)
 head=$(timeout 35 git ls-remote --exit-code "$url" refs/heads/production | cut -f1)
 [[ $head =~ ^[0-9a-f]{40}$ ]]
-if [[ $head = "$(cat channel-head 2>/dev/null || true)" && $previous =~ ^[0-9a-f]{40}$ ]]; then exit 0; fi
+if [[ -z $stage && $head = "$(cat channel-head 2>/dev/null || true)" && $previous =~ ^[0-9a-f]{40}$ ]]; then exit 0; fi
 timeout 180 "${repo[@]}" fetch -q --depth=1 "$url" refs/heads/production
 commit=$("${repo[@]}" rev-parse FETCH_HEAD)
 export REVISION
 REVISION=$("${repo[@]}" show "$commit:revision")
 [[ $REVISION =~ ^[0-9a-f]{40}$ ]]
+[[ -z $stage || $REVISION == "$stage" ]]
+[[ $("${repo[@]}" show "$commit:storage") == postgres-v1 ]]
 dir=releases/$REVISION
 install -d -m 0700 releases
 if [[ ! -d $dir ]]; then
@@ -52,7 +56,11 @@ PY
  )
  mv "$work" "$dir"
 fi
-before=$(schema 2>/dev/null || true)
+if [[ -n $stage ]]; then
+ echo "$commit" > "staged-$REVISION"
+ echo "Prepared PostgreSQL release $REVISION"
+ exit 0
+fi
 verify() {
  docker compose up --wait --wait-timeout 80 -d --pull never || return 1
  bash ingress.sh || return 1
@@ -60,16 +68,14 @@ verify() {
  curl -fsS --max-time 10 https://collect.shitpool.click/ | grep '<mc-root' >/dev/null
 }
 if ! verify; then
- after=$(schema 2>/dev/null || true)
- if [[ $previous =~ ^[0-9a-f]{40}$ && $before =~ ^[0-9]+$ && $before == "$after" &&
-       -f releases/$previous/schema && $(cat "releases/$previous/schema") == "$before" ]]; then
+ if [[ $previous =~ ^[0-9a-f]{40}$ && -f releases/$previous/postgres-v1 ]]; then
    REVISION="$previous" docker compose up --wait --wait-timeout 80 -d --pull never
  else
    echo 'No schema-compatible rollback available; manual diagnosis required.' >&2
  fi
  exit 1
 fi
-schema > "$dir/schema"
+touch "$dir/postgres-v1"
 if [[ $previous != "$REVISION" ]];then echo "$previous" > previous;fi
 echo "$REVISION" > current.new
 mv current.new current

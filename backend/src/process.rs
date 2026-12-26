@@ -57,12 +57,13 @@ impl Row {
     }
 }
 pub async fn progress(s: &App, id: &str, n: i64, note: &str) -> Result<()> {
-    let res = sqlx::query("UPDATE responses SET progress=?,note=? WHERE id=? AND state='running'")
-        .bind(n)
-        .bind(note)
-        .bind(id)
-        .execute(&s.db)
-        .await?;
+    let res =
+        sqlx::query("UPDATE responses SET progress=$1,note=$2 WHERE id=$3 AND state='running'")
+            .bind(n)
+            .bind(note)
+            .bind(id)
+            .execute(&s.db)
+            .await?;
     if res.rows_affected() == 0 {
         return Err(Error::missing());
     }
@@ -232,7 +233,7 @@ async fn derive(s: &App, id: &str, row: &Row, plan: &Plan, retrofit: bool) -> Re
         )
     };
     let previous = if retrofit { "review" } else { "running" };
-    sqlx::query("UPDATE responses SET state=?,progress=?,note=?,derived=?,evidence=? WHERE id=? AND state=?")
+    sqlx::query("UPDATE responses SET state=$1,progress=$2,note=$3,derived=$4,evidence=$5 WHERE id=$6 AND state=$7")
         .bind(state).bind(percent).bind(note).bind(json!(output.values).to_string())
         .bind(json!(output.hints).to_string()).bind(id).bind(previous).execute(&s.db).await?;
     Ok(())
@@ -247,14 +248,14 @@ pub async fn recover_reviews(s: &App) -> Result<()> {
     .await?;
     for id in ids {
         let raw: String = sqlx::query_scalar(
-            "SELECT f.plan FROM forms f JOIN responses r ON f.id=r.form WHERE r.id=?",
+            "SELECT f.plan FROM forms f JOIN responses r ON f.id=r.form WHERE r.id=$1",
         )
         .bind(&id)
         .fetch_one(&s.db)
         .await?;
         let plan = Plan::from_db(&raw)?;
         let row = sqlx::query_as::<_, Record>(
-            "SELECT seq,submitted,answers,files,derived FROM responses WHERE id=?",
+            "SELECT seq,submitted,answers,files,derived FROM responses WHERE id=$1",
         )
         .bind(&id)
         .fetch_one(&s.db)
@@ -265,14 +266,15 @@ pub async fn recover_reviews(s: &App) -> Result<()> {
     Ok(())
 }
 pub async fn handle(s: &App, id: &str) -> Result<()> {
-    let spec: String =
-        sqlx::query_scalar("SELECT plan FROM forms f JOIN responses r ON f.id=r.form WHERE r.id=?")
-            .bind(id)
-            .fetch_one(&s.db)
-            .await?;
+    let spec: String = sqlx::query_scalar(
+        "SELECT plan FROM forms f JOIN responses r ON f.id=r.form WHERE r.id=$1",
+    )
+    .bind(id)
+    .fetch_one(&s.db)
+    .await?;
     let plan = Plan::from_db(&spec)?;
     let row = sqlx::query_as::<_, Record>(
-        "SELECT seq,submitted,answers,files,derived FROM responses WHERE id=?",
+        "SELECT seq,submitted,answers,files,derived FROM responses WHERE id=$1",
     )
     .bind(id)
     .fetch_one(&s.db)

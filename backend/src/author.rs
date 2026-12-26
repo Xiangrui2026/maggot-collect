@@ -55,7 +55,7 @@ pub async fn suggest_layout(
         (1..=2000).contains(&d.instruction.trim().chars().count()) && d.layout.len() <= 8192,
         "打包要求为 1–2000 字，原规则最多 8 KiB",
     )?;
-    let raw: String = sqlx::query_scalar("SELECT plan FROM forms WHERE id=? AND owner=?")
+    let raw: String = sqlx::query_scalar("SELECT plan FROM forms WHERE id=$1 AND owner=$2")
         .bind(id)
         .bind(u.sub)
         .fetch_one(&s.db)

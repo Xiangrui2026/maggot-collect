@@ -180,7 +180,7 @@ if __name__=="__main__":
                     break
                 except OSError:
                     time.sleep(.1)
-            assert pathlib.Path(root,"collect.sqlite").is_file()
+            assert os.environ["TEST_DATABASE_URL"]
             exercise()
         finally:
             proc.terminate()

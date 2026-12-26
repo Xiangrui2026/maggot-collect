@@ -1,4 +1,4 @@
-//! Single-instance durable worker. The queue lives in SQLite so work resumes
+//! Single-instance durable worker. The queue lives in PostgreSQL so work resumes
 //! after a deploy. Only one expensive job runs at a time on the small VPS.
 use super::*;
 use crate::{process::Derived, spec::Plan};
@@ -29,17 +29,17 @@ pub struct Export {
 }
 pub async fn status(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
     let (title, active, plan, protected): (String, bool, String, bool) = sqlx::query_as(
-        "SELECT title,active,plan,password_hash<>'' FROM forms WHERE id=? AND owner=?",
+        "SELECT title,active,plan,password_hash<>'' FROM forms WHERE id=$1 AND owner=$2",
     )
     .bind(&id)
     .bind(u.sub)
     .fetch_one(&s.db)
     .await?;
-    let rows=sqlx::query_as::<_,Item>("SELECT id,seq,submitted,bytes,state,progress,note FROM responses WHERE form=? ORDER BY seq DESC").bind(&id).fetch_all(&s.db).await?;
+    let rows=sqlx::query_as::<_,Item>("SELECT id,seq,submitted,bytes,state,progress,note FROM responses WHERE form=$1 ORDER BY seq DESC").bind(&id).fetch_all(&s.db).await?;
     let exports=sqlx::query_as::<_,Export>(
-        "SELECT id,upto,created,state,progress,note,bytes,stale FROM exports WHERE form=?1
-         AND (state='done' OR rowid IN (SELECT rowid FROM exports WHERE form=?1 ORDER BY rowid DESC LIMIT 10))
-         ORDER BY rowid DESC"
+        "SELECT id,upto,created,state,progress,note,bytes,stale FROM exports WHERE form=$1
+         AND (state='done' OR sort_id IN (SELECT sort_id FROM exports WHERE form=$1 ORDER BY sort_id DESC LIMIT 10))
+         ORDER BY sort_id DESC"
     ).bind(&id).fetch_all(&s.db).await?;
     let p = Plan::from_db(&plan)?;
     Ok(Json(
@@ -47,9 +47,9 @@ pub async fn status(State(s): State<App>, u: User, Path(id): Path<String>) -> Re
     ))
 }
 pub async fn detail(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
-    let r=sqlx::query_as::<_,process::Record>("SELECT seq,submitted,answers,files,derived FROM responses r JOIN forms f ON r.form=f.id WHERE r.id=? AND f.owner=?")
+    let r=sqlx::query_as::<_,process::Record>("SELECT seq,submitted,answers,files,derived FROM responses r JOIN forms f ON r.form=f.id WHERE r.id=$1 AND f.owner=$2")
         .bind(&id).bind(u.sub).fetch_one(&s.db).await?.parse()?;
-    let info: String = sqlx::query_scalar("SELECT evidence FROM responses WHERE id=?")
+    let info: String = sqlx::query_scalar("SELECT evidence FROM responses WHERE id=$1")
         .bind(&id)
         .fetch_one(&s.db)
         .await?;
@@ -73,11 +73,11 @@ pub async fn edit(
     Path(id): Path<String>,
     Json(edit): Json<Edit>,
 ) -> Reply {
-    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
-    let (plan,state,form,seq,derived):(String,String,String,i64,String)=sqlx::query_as("SELECT f.plan,r.state,r.form,r.seq,r.derived FROM forms f JOIN responses r ON f.id=r.form WHERE f.owner=? AND r.id=?")
+    let mut tx = pg::write(&s.db).await?;
+    let (plan,state,form,seq,derived):(String,String,String,i64,String)=sqlx::query_as("SELECT f.plan,r.state,r.form,r.seq,r.derived FROM forms f JOIN responses r ON f.id=r.form WHERE f.owner=$1 AND r.id=$2")
         .bind(&u.sub).bind(&id).fetch_one(&mut *tx).await?;
     let busy: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM exports WHERE form=? AND state IN ('running','queued'))",
+        "SELECT EXISTS(SELECT 1 FROM exports WHERE form=$1 AND state IN ('running','queued'))",
     )
     .bind(&form)
     .fetch_one(&mut *tx)
@@ -98,14 +98,16 @@ pub async fn edit(
         )?;
         let revised = json!(values).to_string();
         if derived != revised {
-            sqlx::query("UPDATE exports SET stale=1 WHERE form=? AND state='done' AND upto>=?")
-                .bind(&form)
-                .bind(seq)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(
+                "UPDATE exports SET stale=true WHERE form=$1 AND state='done' AND upto>=$2",
+            )
+            .bind(&form)
+            .bind(seq)
+            .execute(&mut *tx)
+            .await?;
         }
         sqlx::query(
-            "UPDATE responses SET derived=?,evidence='{}',state='done',progress=100,note='已人工核对' WHERE id=?",
+            "UPDATE responses SET derived=$1,evidence='{}',state='done',progress=100,note='已人工核对' WHERE id=$2",
         )
         .bind(revised)
         .bind(id)
@@ -117,7 +119,7 @@ pub async fn edit(
             "该任务无需重试",
         )?;
         s.limits.rate.check(format!("retry:{}", u.sub), 20)?;
-        sqlx::query("UPDATE responses SET state='queued',progress=0,note='' WHERE id=?")
+        sqlx::query("UPDATE responses SET state='queued',progress=0,note='' WHERE id=$1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -144,8 +146,8 @@ pub async fn generate(
     s.limits.rate.check(format!("generate:{}", u.sub), 10)?;
     let prompt = d.prompt.trim();
     check(prompt.chars().count() <= 1000, "附加提示词最多 1000 字")?;
-    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
-    let raw: String = sqlx::query_scalar("SELECT plan FROM forms WHERE id=? AND owner=?")
+    let mut tx = pg::write(&s.db).await?;
+    let raw: String = sqlx::query_scalar("SELECT plan FROM forms WHERE id=$1 AND owner=$2")
         .bind(&form)
         .bind(u.sub)
         .fetch_one(&mut *tx)
@@ -165,7 +167,7 @@ pub async fn generate(
         check(ready, "尚未配置 AI，可勾选跳过智能汇总，直接打包")?;
     }
     let (count, done): (i64, i64) = sqlx::query_as(
-        "SELECT count(*),count(*) FILTER (WHERE state='done') FROM responses WHERE form=?",
+        "SELECT count(*),count(*) FILTER (WHERE state='done') FROM responses WHERE form=$1",
     )
     .bind(&form)
     .fetch_one(&mut *tx)
@@ -177,7 +179,7 @@ pub async fn generate(
     )?;
     let id = id();
     let result = sqlx::query(
-        "INSERT OR IGNORE INTO exports(id,form,upto,prompt,created,snapshot) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO exports(id,form,upto,prompt,created,snapshot) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
     )
     .bind(&id)
     .bind(&form)
@@ -189,11 +191,11 @@ pub async fn generate(
     .await?;
     check(result.rows_affected() == 1, "正在生成，请稍候")?;
     if d.close {
-        sqlx::query("UPDATE forms SET active=0 WHERE id=?")
+        sqlx::query("UPDATE forms SET active=false WHERE id=$1")
             .bind(&form)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM tickets WHERE form=?")
+        sqlx::query("DELETE FROM tickets WHERE form=$1")
             .bind(&form)
             .execute(&mut *tx)
             .await?;
@@ -203,7 +205,7 @@ pub async fn generate(
     Ok(Json(json!({"id":id})))
 }
 pub async fn download(State(s): State<App>, u: User, Path(id): Path<String>) -> Result<Response> {
-    let (key,bytes,title):(String,i64,String)=sqlx::query_as("SELECT x.object_key,x.bytes,f.title FROM exports x JOIN forms f ON f.id=x.form WHERE x.id=? AND f.owner=? AND state='done'")
+    let (key,bytes,title):(String,i64,String)=sqlx::query_as("SELECT x.object_key,x.bytes,f.title FROM exports x JOIN forms f ON f.id=x.form WHERE x.id=$1 AND f.owner=$2 AND state='done'")
         .bind(id).bind(u.sub).fetch_one(&s.db).await?;
     let reader = s
         .objects
@@ -227,13 +229,13 @@ pub async fn download(State(s): State<App>, u: User, Path(id): Path<String>) -> 
         .into_response())
 }
 async fn next(s: &App) -> Result<bool> {
-    let item:Option<(String,bool)>=sqlx::query_as("SELECT id,export FROM (SELECT id,0 AS export,submitted AS ts FROM responses WHERE state='queued' UNION ALL SELECT id,1,created FROM exports WHERE state='queued') ORDER BY ts LIMIT 1").fetch_optional(&s.db).await?;
+    let item:Option<(String,bool)>=sqlx::query_as("SELECT id,export FROM (SELECT id,false AS export,submitted AS ts FROM responses WHERE state='queued' UNION ALL SELECT id,true,created FROM exports WHERE state='queued') ORDER BY ts LIMIT 1").fetch_optional(&s.db).await?;
     let Some((id, export)) = item else {
         return Ok(false);
     };
     let table = if export { "exports" } else { "responses" };
     sqlx::query(&format!(
-        "UPDATE {table} SET state='running',progress=5,note='准备处理' WHERE id=?"
+        "UPDATE {table} SET state='running',progress=5,note='准备处理' WHERE id=$1"
     ))
     .bind(&id)
     .execute(&s.db)
@@ -251,7 +253,7 @@ async fn next(s: &App) -> Result<bool> {
     .unwrap_or_else(|_| Err(Error::unavailable("处理意外中断，请重试")));
     if let Err(e) = result {
         sqlx::query(&format!(
-            "UPDATE {table} SET state='failed',note=? WHERE id=? AND state='running'"
+            "UPDATE {table} SET state='failed',note=$1 WHERE id=$2 AND state='running'"
         ))
         .bind(e.1)
         .bind(&id)

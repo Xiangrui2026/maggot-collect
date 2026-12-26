@@ -195,11 +195,11 @@ pub async fn current(State(s): State<App>, u: User) -> Reply {
 pub async fn save(State(s): State<App>, u: User, Json(c): Json<Config>) -> Reply {
     u.require_superuser()?;
     level(&c.provider, c.thinking.as_deref())?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = pg::write(&s.db).await?;
     let action = if c.key.is_empty() {
         // A preference change must never redirect or even decrypt a saved key.
         check(c.thinking.is_some(), "请填写有效的 API Key")?;
-        let changed=sqlx::query("UPDATE ai_config SET thinking=?,revision=? WHERE provider=? AND model=? AND endpoint=?")
+        let changed=sqlx::query("UPDATE ai_config SET thinking=$1,revision=$2 WHERE provider=$3 AND model=$4 AND endpoint=$5")
             .bind(&c.thinking).bind(id()).bind(&c.provider).bind(&c.model).bind(&c.endpoint)
             .execute(&mut *tx).await?.rows_affected();
         check(changed == 1, "更改模型或地址时请重新输入 API Key")?;
@@ -207,11 +207,11 @@ pub async fn save(State(s): State<App>, u: User, Json(c): Json<Config>) -> Reply
     } else {
         c.client()?;
         let sealed = s.vault.seal(&c.context(), &c.key)?;
-        sqlx::query("INSERT OR REPLACE INTO ai_config(id,provider,model,endpoint,sealed,revision,thinking) VALUES(1,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO ai_config(id,provider,model,endpoint,sealed,revision,thinking) VALUES(1,$1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET (provider,model,endpoint,sealed,revision,thinking)=(excluded.provider,excluded.model,excluded.endpoint,excluded.sealed,excluded.revision,excluded.thinking)")
             .bind(&c.provider).bind(&c.model).bind(&c.endpoint).bind(sealed).bind(id()).bind(&c.thinking).execute(&mut *tx).await?;
         "save"
     };
-    sqlx::query("INSERT INTO ai_audit VALUES(?,?,?)")
+    sqlx::query("INSERT INTO ai_audit VALUES($1,$2,$3)")
         .bind(now())
         .bind(&u.sub)
         .bind(action)
@@ -222,12 +222,12 @@ pub async fn save(State(s): State<App>, u: User, Json(c): Json<Config>) -> Reply
 }
 pub async fn remove(State(s): State<App>, u: User) -> Reply {
     u.require_superuser()?;
-    let mut tx = s.db.begin().await?;
+    let mut tx = pg::write(&s.db).await?;
     sqlx::query("DELETE FROM ai_config")
         .execute(&mut *tx)
         .await?;
 
-    sqlx::query("INSERT INTO ai_audit VALUES(?,?,'disable')")
+    sqlx::query("INSERT INTO ai_audit VALUES($1,$2,'disable')")
         .bind(now())
         .bind(&u.sub)
         .execute(&mut *tx)

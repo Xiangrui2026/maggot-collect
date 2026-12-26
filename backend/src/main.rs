@@ -10,6 +10,7 @@ mod export;
 mod extract;
 mod forms;
 mod jobs;
+mod pg;
 mod process;
 mod spec;
 mod storage;
@@ -25,10 +26,7 @@ use axum::{
 };
 use error::{Error, check};
 use serde_json::{Value, json};
-use sqlx::{
-    PgPool, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-};
+use sqlx::PgPool;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -50,7 +48,7 @@ fn id() -> String {
 }
 
 struct Service {
-    db: SqlitePool,
+    db: PgPool,
     iam: Option<auth::Iam>,
     origin: String,
     client: reqwest::Client,
@@ -175,21 +173,6 @@ fn router(s: App, web: &Path) -> Router {
         .layer(middleware::from_fn(headers))
         .with_state(s)
 }
-async fn database(dir: &Path) -> anyhow::Result<SqlitePool> {
-    tokio::fs::create_dir_all(dir).await?;
-    let opts = SqliteConnectOptions::new()
-        .filename(dir.join("collect.sqlite"))
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
-    let db = SqlitePoolOptions::new()
-        .max_connections(4)
-        .connect_with(opts)
-        .await?;
-    sqlx::migrate!().run(&db).await?;
-    Ok(db)
-}
 async fn pg(name: &str) -> anyhow::Result<PgPool> {
     Ok(sqlx::postgres::PgPoolOptions::new()
         .max_connections(3)
@@ -234,7 +217,7 @@ async fn main() -> anyhow::Result<()> {
         env::var("COLLECT_WEB").unwrap_or_else(|_| "../frontend/dist/collect/browser".into()),
     );
     let s = Arc::new(Service {
-        db: database(&dir).await?,
+        db: pg::open(dev).await?,
         iam,
         origin,
         client: reqwest::Client::builder()
@@ -254,6 +237,48 @@ async fn main() -> anyhow::Result<()> {
         )
         .await?,
     });
+    if env::args().nth(1).as_deref() == Some("--verify-storage") {
+        ai::configured(&s)
+            .await
+            .map_err(|_| anyhow::anyhow!("Profile verification failed"))?;
+        let plans = sqlx::query_scalar::<_, String>("SELECT plan FROM forms")
+            .fetch_all(&s.db)
+            .await?;
+        for plan in &plans {
+            spec::Plan::from_db(plan).map_err(|_| anyhow::anyhow!("Form verification failed"))?;
+        }
+        let records = sqlx::query_as::<_, process::Record>(
+            "SELECT seq,submitted,answers,files,derived FROM responses",
+        )
+        .fetch_all(&s.db)
+        .await?;
+        let count = records.len();
+        for record in records {
+            for file in record
+                .parse()
+                .map_err(|_| anyhow::anyhow!("Response verification failed"))?
+                .files
+            {
+                s.objects.open(&file.key).await?;
+            }
+        }
+        for key in sqlx::query_scalar::<_, String>(
+            "SELECT object_key FROM exports WHERE object_key IS NOT NULL",
+        )
+        .fetch_all(&s.db)
+        .await?
+        {
+            s.objects
+                .open(&storage::Key::try_from(key).map_err(anyhow::Error::msg)?)
+                .await?;
+        }
+        println!(
+            "Verified {} forms, {} responses, files and model configuration",
+            plans.len(),
+            count
+        );
+        return Ok(());
+    }
     jobs::start(s.clone())
         .await
         .map_err(|_| anyhow::anyhow!("queue startup failed"))?;

@@ -8,7 +8,7 @@ use ai::Client;
 use std::fmt::Write;
 
 pub async fn progress(s: &App, id: &str, n: i64, note: &str) -> Result<()> {
-    let r = sqlx::query("UPDATE exports SET progress=?,note=? WHERE id=? AND state='running'")
+    let r = sqlx::query("UPDATE exports SET progress=$1,note=$2 WHERE id=$3 AND state='running'")
         .bind(n)
         .bind(note)
         .bind(id)
@@ -155,10 +155,10 @@ async fn summarize(
     }
 }
 pub async fn handle(s: &App, id: &str) -> Result<()> {
-    let (form,title,raw,upto,prompt):(String,String,String,i64,String)=sqlx::query_as("SELECT x.form,f.title,coalesce(x.snapshot,f.plan),x.upto,x.prompt FROM exports x JOIN forms f ON x.form=f.id WHERE x.id=?")
+    let (form,title,raw,upto,prompt):(String,String,String,i64,String)=sqlx::query_as("SELECT x.form,f.title,coalesce(x.snapshot,f.plan),x.upto,x.prompt FROM exports x JOIN forms f ON x.form=f.id WHERE x.id=$1")
         .bind(id).fetch_one(&s.db).await?;
     let plan = Plan::from_db(&raw)?;
-    let records=sqlx::query_as::<_,Record>("SELECT seq,submitted,answers,files,derived FROM responses WHERE form=? AND seq<=? AND state='done' ORDER BY seq").bind(&form).bind(upto).fetch_all(&s.db).await?;
+    let records=sqlx::query_as::<_,Record>("SELECT seq,submitted,answers,files,derived FROM responses WHERE form=$1 AND seq<=$2 AND state='done' ORDER BY seq").bind(&form).bind(upto).fetch_all(&s.db).await?;
     check(records.len() as i64 == upto, "收集范围发生变化，请重新生成")?;
     let rows = records
         .into_iter()
@@ -199,20 +199,20 @@ pub async fn handle(s: &App, id: &str) -> Result<()> {
             return Err(Error::bad("写入结果包失败，请检查存储空间、附件或命名规则"));
         }
     };
-    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
-    let changed=sqlx::query("UPDATE exports SET progress=100,state='done',object_key=?,bytes=?,note='可下载',snapshot=NULL,prompt='' WHERE id=? AND state='running'")
+    let mut tx = pg::write(&s.db).await?;
+    let changed=sqlx::query("UPDATE exports SET progress=100,state='done',object_key=$1,bytes=$2,note='可下载',snapshot=NULL,prompt='' WHERE id=$3 AND state='running'")
         .bind(key.as_str()).bind(bytes as i64).bind(id).execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(Error::missing());
     }
-    sqlx::query("DELETE FROM garbage WHERE object_key=?")
+    sqlx::query("DELETE FROM garbage WHERE object_key=$1")
         .bind(key.as_str())
         .execute(&mut *tx)
         .await?;
     // Only retire older packages after the replacement is durably complete.
-    sqlx::query("INSERT INTO garbage SELECT object_key,? FROM exports WHERE form=? AND id<>? AND object_key IS NOT NULL")
+    sqlx::query("INSERT INTO garbage SELECT object_key,$1 FROM exports WHERE form=$2 AND id<>$3 AND object_key IS NOT NULL")
         .bind(now()+60).bind(&form).bind(id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE exports SET object_key=NULL,state='retired',note='已由新版替换' WHERE form=? AND id<>? AND object_key IS NOT NULL")
+    sqlx::query("UPDATE exports SET object_key=NULL,state='retired',note='已由新版替换' WHERE form=$1 AND id<>$2 AND object_key IS NOT NULL")
         .bind(&form).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())

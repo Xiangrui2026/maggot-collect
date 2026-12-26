@@ -12,7 +12,7 @@ type Sender = mpsc::Sender<std::result::Result<Frame, Infallible>>;
 #[derive(Clone)]
 enum Sink {
     Browser(Sender),
-    Job(SqlitePool, String, bool, String),
+    Job(PgPool, String, bool, String),
 }
 tokio::task_local! {static ACTIVE:Sink;}
 
@@ -39,9 +39,9 @@ pub(super) async fn pulse(phase: &'static str, bytes: usize) {
         }
         Sink::Job(db, id, export, label) => {
             let sql = if export {
-                "UPDATE exports SET note=? WHERE id=? AND state='running'"
+                "UPDATE exports SET note=$1 WHERE id=$2 AND state='running'"
             } else {
-                "UPDATE responses SET note=? WHERE id=? AND state='running'"
+                "UPDATE responses SET note=$1 WHERE id=$2 AND state='running'"
             };
             let mut note = format!("{label} · {phase}");
             if bytes > 0 {

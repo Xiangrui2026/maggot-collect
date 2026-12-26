@@ -20,7 +20,7 @@ services:
     volumes:
       - ./releases/${REVISION:?}/collect:/collect:ro
       - ./releases/${REVISION:?}/web:/web:ro
-      - ./data:/data
+      - ./data/objects:/data/objects
     healthcheck:
       test: ["CMD","/collect","--health"]
       interval: 30s
@@ -29,10 +29,14 @@ services:
       start_interval: 2s
       retries: 3
     networks:
+      business:
       database:
       ingress:
         aliases: [collect-api]
 networks:
+  business:
+    external: true
+    name: maggot-app-db_collect
   database:
     external: true
     name: maggot-iam_database

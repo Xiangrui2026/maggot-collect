@@ -3,20 +3,23 @@ from contextlib import closing
 import json
 import os
 import pathlib
-import sqlite3
+import psycopg
+import secrets
+
+schema = "test_" + secrets.token_hex(16)
 import subprocess
 import tempfile
 import time
 from flow import EXE, BASE, call, wait, send
 
 def run(root):
-    proc = subprocess.Popen([str(EXE)],env={**os.environ,'COLLECT_DATA':root,'COLLECT_DEV':'1','COLLECT_ORIGIN':BASE})
+    proc = subprocess.Popen([str(EXE)],env={**os.environ,'TEST_SCHEMA':schema,'COLLECT_DATA':root,'COLLECT_DEV':'1','COLLECT_ORIGIN':BASE})
     for _ in range(80):
         if proc.poll() is not None:
             raise RuntimeError("test server unavailable")
         try:
             call('health')
-            assert pathlib.Path(root,'collect.sqlite').is_file()
+            assert os.environ["TEST_DATABASE_URL"]
             return proc
         except OSError:
             time.sleep(.1)
@@ -45,9 +48,10 @@ with tempfile.TemporaryDirectory() as root:
         call(routes[3],{'values':{'姓名':'郑同学','学号':'0099'}},method='PATCH')
     finally:
         stop(proc)
-    with closing(sqlite3.connect(pathlib.Path(root,'collect.sqlite'))) as db:
+    with closing(psycopg.connect(os.environ["TEST_DATABASE_URL"])) as db:
+        db.execute("SET search_path TO " + schema)
         db.execute("update responses set state='review',progress=90,derived='{}',evidence='{}' where seq<4")
-        db.execute("update responses set derived=? where seq=2",(json.dumps({'姓名':'已有值'}),))
+        db.execute("update responses set derived=%s where seq=2",(json.dumps({'姓名':'已有值'}),))
         db.commit()
     proc=run(root)
     try:

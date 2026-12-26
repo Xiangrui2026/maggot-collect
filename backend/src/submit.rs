@@ -24,7 +24,7 @@ pub struct Attachment {
 }
 pub async fn reserve(s: &App) -> Result<Key> {
     let key = Key::new();
-    sqlx::query("INSERT INTO garbage VALUES(?,?)")
+    sqlx::query("INSERT INTO garbage VALUES($1,$2)")
         .bind(key.as_str())
         .bind(now() + 10800)
         .execute(&s.db)
@@ -32,16 +32,16 @@ pub async fn reserve(s: &App) -> Result<Key> {
     Ok(key)
 }
 pub async fn clean(s: &App) -> Result<()> {
-    sqlx::query("DELETE FROM tickets WHERE expires<=?")
+    sqlx::query("DELETE FROM tickets WHERE expires<=$1")
         .bind(now())
         .execute(&s.db)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE expires<=?")
+    sqlx::query("DELETE FROM sessions WHERE expires<=$1")
         .bind(now())
         .execute(&s.db)
         .await?;
     let batch =
-        sqlx::query_scalar::<_, String>("SELECT object_key FROM garbage WHERE after<=? LIMIT 128")
+        sqlx::query_scalar::<_, String>("SELECT object_key FROM garbage WHERE after<=$1 LIMIT 128")
             .bind(now())
             .fetch_all(&s.db)
             .await?;
@@ -49,7 +49,7 @@ pub async fn clean(s: &App) -> Result<()> {
         if let Ok(key) = Key::try_from(raw)
             && s.objects.delete(&key).await.is_ok()
         {
-            sqlx::query("DELETE FROM garbage WHERE object_key=?")
+            sqlx::query("DELETE FROM garbage WHERE object_key=$1")
                 .bind(key.as_str())
                 .execute(&s.db)
                 .await?;
@@ -180,25 +180,25 @@ pub async fn submit(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(expired)?;
     let digest = auth::digest(token);
-    let src=sqlx::query_scalar::<_,String>("SELECT plan FROM forms f JOIN tickets t ON t.form=f.id WHERE t.digest=? AND t.form=? AND f.active AND t.expires>?")
+    let src=sqlx::query_scalar::<_,String>("SELECT plan FROM forms f JOIN tickets t ON t.form=f.id WHERE t.digest=$1 AND t.form=$2 AND f.active AND t.expires>$3")
         .bind(&digest).bind(&form).bind(now()).fetch_optional(&s.db).await?.ok_or_else(expired)?;
     let plan = Plan::from_db(&src)?;
     let mut staged = vec![];
     let result=async{
         let (a,files,total)=tokio::time::timeout(Duration::from_secs(3600),receive(&s,&plan,parts,&mut staged)).await.map_err(|_|Error::bad("上传超时，请重试"))??;
         let raw=json!(a).to_string();
-        let mut tx=s.db.begin_with("BEGIN IMMEDIATE").await?;
-        let valid=sqlx::query("DELETE FROM tickets WHERE digest=? AND form=? AND expires>? AND EXISTS(SELECT 1 FROM forms WHERE id=? AND active)")
+        let mut tx=pg::write(&s.db).await?;
+        let valid=sqlx::query("DELETE FROM tickets WHERE digest=$1 AND form=$2 AND expires>$3 AND EXISTS(SELECT 1 FROM forms WHERE id=$4 AND active)")
             .bind(&digest).bind(&form).bind(now()).bind(&form).execute(&mut *tx).await?;
         if valid.rows_affected()!=1{return Err(expired())}
-        let (count,chars):(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(length(cast(answers as blob))),0) FROM responses WHERE form=?").bind(&form).fetch_one(&mut *tx).await?;
+        let (count,chars):(i64,i64)=sqlx::query_as("SELECT count(*),coalesce(sum(octet_length(answers)),0) FROM responses WHERE form=$1").bind(&form).fetch_one(&mut *tx).await?;
         check(count<3000&&chars+raw.len() as i64<=16*1024*1024,"本收集器答卷容量已满，请联系发布者")?;
-        let used:i64=sqlx::query_scalar("SELECT coalesce(sum(bytes),0) FROM responses").fetch_one(&mut *tx).await?;
+        let used:i64=sqlx::query_scalar("SELECT coalesce(sum(bytes)::bigint,0) FROM responses").fetch_one(&mut *tx).await?;
         check(used+total as i64<=s.max_bytes,"附件存储配额不足，请联系管理员")?;
-        sqlx::query("INSERT INTO responses(id,form,seq,submitted,answers,files,bytes) VALUES(?,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO responses(id,form,seq,submitted,answers,files,bytes) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(id()).bind(&form).bind(count+1).bind(now()).bind(raw).bind(json!(files).to_string()).bind(total as i64).execute(&mut *tx).await?;
         for key in &staged{
-            sqlx::query("DELETE FROM garbage WHERE object_key=?").bind(key.as_str()).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM garbage WHERE object_key=$1").bind(key.as_str()).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         s.wake.notify_one();
@@ -206,7 +206,7 @@ pub async fn submit(
     }.await;
     if result.is_err() {
         for key in staged {
-            let _ = sqlx::query("UPDATE garbage SET after=? WHERE object_key=?")
+            let _ = sqlx::query("UPDATE garbage SET after=$1 WHERE object_key=$2")
                 .bind(now())
                 .bind(key.as_str())
                 .execute(&s.db)

@@ -92,7 +92,7 @@ pub async fn create(State(s): State<App>, u: User, Json(d): Json<Create>) -> Rep
     let plan = Plan::parse(&d.content, &d.output)?;
     let hash = hash(&s, d.password).await?;
     let id = id();
-    let res=sqlx::query("INSERT INTO forms(id,owner,title,content,output,plan,password_hash,created) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM forms WHERE owner=?)<100")
+    let res=sqlx::query("INSERT INTO forms(id,owner,title,content,output,plan,password_hash,created) SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE (SELECT count(*) FROM forms WHERE owner=$9)<100")
         .bind(&id).bind(&u.sub).bind(title).bind(d.content).bind(d.output).bind(json!(plan).to_string()).bind(hash).bind(now()).bind(&u.sub).execute(&s.db).await?;
     check(res.rows_affected() == 1, "最多可同时保留 100 个收集器")?;
     Ok(Json(json!({"id":id})))
@@ -109,14 +109,14 @@ struct Info {
 }
 pub async fn list(State(s): State<App>, u: User) -> Reply {
     let items=sqlx::query_as::<_,Info>(
-        "SELECT f.id,title,active,created,count(r.id) AS count,coalesce(sum(r.bytes),0) AS bytes,max(r.submitted) AS last
-        FROM forms f LEFT JOIN responses r ON f.id=r.form WHERE owner=? GROUP BY f.id ORDER BY created DESC")
+        "SELECT f.id,title,active,created,count(r.id) AS count,coalesce(sum(r.bytes)::bigint,0) AS bytes,max(r.submitted) AS last
+        FROM forms f LEFT JOIN responses r ON f.id=r.form WHERE owner=$1 GROUP BY f.id ORDER BY created DESC")
         .bind(u.sub).fetch_all(&s.db).await?;
     Ok(Json(json!({"items":items})))
 }
 pub async fn source(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
     let (title, content, output): (String, String, String) =
-        sqlx::query_as("SELECT title,content,output FROM forms WHERE id=? AND owner=?")
+        sqlx::query_as("SELECT title,content,output FROM forms WHERE id=$1 AND owner=$2")
             .bind(id)
             .bind(u.sub)
             .fetch_one(&s.db)
@@ -140,9 +140,9 @@ pub async fn update(
         Some(p) => Some(hash(&s, p).await?),
         None => None,
     };
-    let mut tx = s.db.begin().await?;
+    let mut tx = pg::write(&s.db).await?;
     let res = sqlx::query(
-        "UPDATE forms SET active=?,password_hash=coalesce(?,password_hash) WHERE id=? AND owner=?",
+        "UPDATE forms SET active=$1,password_hash=coalesce($2,password_hash) WHERE id=$3 AND owner=$4",
     )
     .bind(d.active)
     .bind(hash)
@@ -153,7 +153,7 @@ pub async fn update(
     if res.rows_affected() == 0 {
         return Err(Error::missing());
     }
-    sqlx::query("DELETE FROM tickets WHERE form=?")
+    sqlx::query("DELETE FROM tickets WHERE form=$1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -162,12 +162,12 @@ pub async fn update(
 }
 pub async fn delete(State(s): State<App>, u: User, Path(id): Path<String>) -> Reply {
     // Queue cleanup atomically. A failed object deletion is retried by the worker.
-    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("INSERT INTO garbage(object_key,after) SELECT json_extract(j.value,'$.key'),? FROM responses r JOIN forms f ON f.id=r.form,json_each(r.files) j WHERE f.id=? AND f.owner=?")
+    let mut tx = pg::write(&s.db).await?;
+    sqlx::query("INSERT INTO garbage(object_key,after) SELECT j.value->>'key',$1 FROM responses r JOIN forms f ON f.id=r.form,json_array_elements(r.files::json) j WHERE f.id=$2 AND f.owner=$3")
         .bind(now()).bind(&id).bind(&u.sub).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO garbage(object_key,after) SELECT object_key,? FROM exports x JOIN forms f ON f.id=x.form WHERE f.id=? AND f.owner=? AND object_key IS NOT NULL")
+    sqlx::query("INSERT INTO garbage(object_key,after) SELECT object_key,$1 FROM exports x JOIN forms f ON f.id=x.form WHERE f.id=$2 AND f.owner=$3 AND object_key IS NOT NULL")
         .bind(now()).bind(&id).bind(&u.sub).execute(&mut *tx).await?;
-    let res = sqlx::query("DELETE FROM forms WHERE id=? AND owner=?")
+    let res = sqlx::query("DELETE FROM forms WHERE id=$1 AND owner=$2")
         .bind(id)
         .bind(u.sub)
         .execute(&mut *tx)
@@ -180,7 +180,7 @@ pub async fn delete(State(s): State<App>, u: User, Path(id): Path<String>) -> Re
 }
 pub async fn public(State(s): State<App>, Path(id): Path<String>) -> Reply {
     let (title, active, protected): (String, bool, bool) =
-        sqlx::query_as("SELECT title,active,password_hash<>'' FROM forms WHERE id=?")
+        sqlx::query_as("SELECT title,active,password_hash<>'' FROM forms WHERE id=$1")
             .bind(id)
             .fetch_one(&s.db)
             .await?;
@@ -202,7 +202,7 @@ pub async fn unlock(
         .trim();
 
     let (hash, plan): (String, String) =
-        sqlx::query_as("SELECT password_hash,plan FROM forms WHERE id=? AND active")
+        sqlx::query_as("SELECT password_hash,plan FROM forms WHERE id=$1 AND active")
             .bind(&id)
             .fetch_one(&s.db)
             .await?;
@@ -234,7 +234,7 @@ pub async fn unlock(
     let plan = Plan::from_db(&plan)?;
     let token = auth::random();
     let res = sqlx::query(
-        "INSERT INTO tickets SELECT ?,id,? FROM forms WHERE id=? AND active AND password_hash=?",
+        "INSERT INTO tickets SELECT $1,id,$2 FROM forms WHERE id=$3 AND active AND password_hash=$4",
     )
     .bind(auth::digest(&token))
     .bind(now() + 7200)

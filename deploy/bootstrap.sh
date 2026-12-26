@@ -49,5 +49,5 @@ SQL
  touch initialized
  echo 'Collect IAM permissions ready.'
 fi
-install -d -m 0700 -o 10001 -g 10001 data
+install -d -m 0700 -o 10001 -g 10001 data data/objects
 bash oidc.sh
