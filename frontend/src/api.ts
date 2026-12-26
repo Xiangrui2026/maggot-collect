@@ -37,15 +37,25 @@ export async function call<T>(
   path: string,
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
+  progress?: (label: string) => void,
 ): Promise<T> {
   const res = await fetch("/api/" + path, {
     method,
     headers: {
       "X-Collect": "1",
+      ...(progress ? { Accept: "text/event-stream" } : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: JSON.stringify(body),
   });
+  if (
+    progress &&
+    res.ok &&
+    res.body &&
+    res.headers.get("content-type")?.startsWith("text/event-stream")
+  ) {
+    return await liveResult<T>(res.body, progress);
+  }
   const data = await res.json().catch(() => null);
   if (!res.ok || data === null)
     throw new ApiError(
@@ -110,4 +120,44 @@ export class Site {
     }
   }
   login = login;
+}
+
+// Only the final validated result is applied. Never retry a dropped POST.
+async function liveResult<T>(
+  body: ReadableStream<Uint8Array>,
+  progress: (label: string) => void,
+): Promise<T> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pending = "";
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done)
+        throw new ApiError("连接中断，未收到完整结果，原内容已保留", 502);
+      pending += decoder.decode(next.value, { stream: true });
+      if (pending.length > 1024 * 1024) throw new ApiError("模型响应过大", 502);
+      let end: RegExpExecArray | null;
+      while ((end = /\r?\n\r?\n/.exec(pending))) {
+        const data = pending
+          .slice(0, end.index)
+          .split(/\r?\n/)
+          .filter((s) => s.startsWith("data:"))
+          .map((s) => s.slice(5))
+          .join("\n");
+        pending = pending.slice(end.index + end[0].length);
+        if (!data) continue;
+        const event = JSON.parse(data);
+        if (event.error) throw new ApiError(event.error, event.status || 502);
+        if (event.phase)
+          progress(
+            event.phase + (event.bytes ? " · " + event.bytes + " 字节" : ""),
+          );
+        if (event.result !== undefined) return event.result as T;
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }

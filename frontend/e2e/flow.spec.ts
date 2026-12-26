@@ -277,3 +277,57 @@ test("mobile guide, natural language and admin access boundary", async ({
   await page.goto("/api/login?as_user=iam-admin&next=/settings");
   await expect(page.locator("#secret")).toBeVisible();
 });
+
+test("admin adjusts thinking without replacing the key", async ({ page }) => {
+  await page.goto("/api/login?as_user=iam-admin&next=/settings");
+  await page.getByLabel("模型名称").fill("demo");
+  await page.locator("#secret").fill("test-key-only");
+  await page.getByLabel("思考强度").selectOption("medium");
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(page.getByText("测试已保存配置")).toBeVisible();
+  await expect(page.locator("#secret")).toHaveValue("");
+  await page.getByLabel("思考强度").selectOption("high");
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith("/admin/ai") && r.request().method() === "PUT",
+  );
+  await page.getByRole("button", { name: "保存配置", exact: true }).click();
+  expect((await saved).ok()).toBeTruthy();
+  await page.reload();
+  await expect(page.getByLabel("思考强度")).toHaveValue("high");
+  await expect(page.locator("#secret")).toHaveValue("");
+});
+
+test("AI progress stays visible while waiting and interrupted results cannot apply", async ({
+  page,
+}) => {
+  await page.route("**/api/me", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), ai: true },
+    });
+  });
+  let release!: () => void;
+  const wait = new Promise<void>((r) => (release = r));
+  let posts = 0;
+  await page.route("**/api/suggest", async (route) => {
+    posts++;
+    expect(route.request().headers().accept).toBe("text/event-stream");
+    await wait;
+    await route.fulfill({
+      contentType: "text/event-stream",
+      body: ': keepalive\n\ndata: {"phase":"模型正在思考","bytes":108}\n\n',
+    });
+  });
+  await page.goto("/api/login?as_user=demo");
+  await page.getByRole("button", { name: "AI 智能编排" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("编排要求").fill("整理收集器");
+  await dialog.getByText("生成方案", { exact: true }).click();
+  await expect(dialog.getByRole("progressbar")).toBeVisible();
+  await expect(dialog.getByText("编排中…")).toBeDisabled();
+  release();
+  await expect(dialog.getByRole("alert")).toContainText("未收到完整结果");
+  await expect(dialog.getByRole("progressbar")).toHaveCount(0);
+  expect(posts).toBe(1);
+});

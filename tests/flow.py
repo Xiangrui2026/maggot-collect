@@ -56,6 +56,12 @@ def exercise():
         call("admin/ai",{"provider":"openai","endpoint":"","model":"test","key":"test"},user=u,method="PUT",status=403)
     call("admin/ai",{"provider":"deepseek","endpoint":"","model":"test","key":"never-expose-this"},user="iam-admin",method="PUT")
     assert "never-expose-this" not in json.dumps(call("admin/ai",user="iam-admin"))
+    prefs=call("admin/ai",user="iam-admin")["config"]
+    assert prefs["thinking"]=="off"
+    for patch in ({"thinking":"extreme"},{"model":"other"},{"endpoint":"https://other.example.com"}):
+        call("admin/ai",{**prefs,"key":"",**patch},user="iam-admin",method="PUT",status=422)
+    call("admin/ai",{**prefs,"key":"","thinking":"high"},user="iam-admin",method="PUT")
+    assert call("admin/ai",user="iam-admin")["config"]=={**prefs,"thinking":"high"}
     call("admin/ai",user="iam-admin",method="DELETE")
     draft={"title":"测试","content":"- 方向 [单选]* A | B\n- 标签 [多选] X | Y\n- 描述 [富文本]*\n- 作业 [文件]*\n- 备注 [文本]*\n- 附件 [文件]",
            "output":"- 提取[作业]：学号,姓名 | 模板 {学号}_{姓名}\n- 表格：名单.xlsx\n- 表格：名单.csv | 编号,姓名,学号,备注\n- 文件[作业]：{姓名}-{学号}.{扩展名}\n- 文件[附件]：{原名}\n- 合包[作业,附件]：按方向/{方向}.zip","password":"test123"}

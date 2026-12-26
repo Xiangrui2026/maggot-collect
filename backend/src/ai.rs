@@ -1,7 +1,9 @@
 //! The credential never leaves this module. Saved metadata is authenticated with it.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use multi_llm_lib::{Input, Model, Options};
+use multi_llm_lib::{Event, Fallback, Input, Model, Options, Received, Thinking, Unsupported};
+mod progress;
+pub use progress::{during, live};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use serde::Deserialize;
 
@@ -57,12 +59,14 @@ pub struct Config {
     model: String,
     endpoint: String,
     key: String,
+    #[serde(default)]
+    thinking: Option<String>,
 }
 impl Config {
     fn context(&self) -> String {
         json!([self.provider, self.model, self.endpoint]).to_string()
     }
-    fn client(&self) -> Result<Model> {
+    fn client(&self) -> Result<Client> {
         check(
             matches!(
                 self.provider.as_str(),
@@ -75,7 +79,7 @@ impl Config {
             (1..=4096).contains(&self.key.len()) && self.key.bytes().all(|c| c.is_ascii_graphic()),
             "请填写有效的 API Key",
         )?;
-        Model::new(
+        let model = Model::new(
             &self.provider,
             self.model.trim(),
             &self.key,
@@ -83,35 +87,134 @@ impl Config {
         )
         .map_err(|_| {
             Error::bad("模型名称或服务地址无效。自定义服务须使用公网 HTTPS 域名和标准端口")
+        })?;
+        let level = level(&self.provider, self.thinking.as_deref())?;
+        Ok(Client {
+            model,
+            provider: self.provider.clone(),
+            level,
         })
+    }
+}
+fn level(provider: &str, level: Option<&str>) -> Result<Thinking> {
+    let value = level.unwrap_or(if provider == "deepseek" {
+        "off"
+    } else {
+        "default"
+    });
+    serde_json::from_value(json!(value)).map_err(|_| Error::bad("请选择有效的思考强度"))
+}
+
+pub(crate) struct Client {
+    model: Model,
+    provider: String,
+    level: Thinking,
+}
+impl Client {
+    #[cfg(test)]
+    pub(crate) fn fixture(model: Model) -> Self {
+        Self {
+            model,
+            provider: "openai".into(),
+            level: Thinking::High,
+        }
+    }
+
+    fn options(&self, structured: bool, visible: u32) -> Options {
+        let active = !matches!(self.level, Thinking::Default | Thinking::Off);
+        // Keep the existing output allowance separate from the reasoning budget.
+        let mut options = Options::default()
+            .allow_gateway_response()
+            .thinking(self.level)
+            .allow_fallback(Fallback::compatible())
+            .max_tokens(visible + if active { 8192 } else { 0 })
+            .idle_timeout(Duration::from_secs(240))
+            .timeout(Duration::from_secs(540));
+        if structured && (self.provider == "openai" || (self.provider == "deepseek" && !active)) {
+            options = options.json_object();
+        }
+        options
+    }
+
+    pub(crate) async fn request(
+        &self,
+        system: &str,
+        body: String,
+        structured: bool,
+        visible: u32,
+    ) -> Result<Received> {
+        let mut last: Option<(&str, std::time::Instant)> = None;
+        self.model
+            .send(
+                system,
+                Input::text(body),
+                &self.options(structured, visible),
+                |event| {
+                    let (phase, bytes) = match event {
+                        Event::Waiting => ("等待模型响应", 0),
+                        Event::Thinking { bytes } => ("模型正在思考", bytes),
+                        Event::Receiving { bytes, .. } => ("正在接收结果", bytes),
+                        Event::Degraded {
+                            feature: Unsupported::Thinking,
+                        } => ("不支持此强度，改用模型默认设置", 0),
+                        Event::Degraded { .. } => ("等待非流式回复", 0),
+                        _ => ("", 0),
+                    };
+                    let emit = !phase.is_empty()
+                        && last.is_none_or(|(prev, t)| {
+                            prev != phase || t.elapsed() >= Duration::from_secs(2)
+                        });
+                    if emit {
+                        last = Some((phase, std::time::Instant::now()));
+                    }
+                    async move {
+                        if emit {
+                            progress::pulse(phase, bytes).await;
+                        }
+                    }
+                },
+            )
+            .await
+            .map_err(|e| Error::bad(e.message))
     }
 }
 pub async fn current(State(s): State<App>, u: User) -> Reply {
     u.require_superuser()?;
-    let row: Option<(String, String, String)> =
-        sqlx::query_as("SELECT provider,model,endpoint FROM ai_config")
+    type Public = (String, String, String, Option<String>);
+    let row: Option<Public> =
+        sqlx::query_as("SELECT provider,model,endpoint,thinking FROM ai_config")
             .fetch_optional(&s.db)
             .await?;
-    Ok(Json(
-        json!({"config":row.map(|(provider,model,endpoint)|json!({"provider":provider,"model":model,"endpoint":endpoint}))}),
-    ))
+    let config = if let Some((provider, model, endpoint, thinking)) = row {
+        json!({"provider":provider,"model":model,"endpoint":endpoint,"thinking":level(&provider,thinking.as_deref())?})
+    } else {
+        Value::Null
+    };
+    Ok(Json(json!({"config":config})))
 }
 pub async fn save(State(s): State<App>, u: User, Json(c): Json<Config>) -> Reply {
     u.require_superuser()?;
-    c.client()?;
-    let sealed = s.vault.seal(&c.context(), &c.key)?;
+    level(&c.provider, c.thinking.as_deref())?;
     let mut tx = s.db.begin().await?;
-    sqlx::query("INSERT OR REPLACE INTO ai_config VALUES(1,?,?,?,?,?)")
-        .bind(&c.provider)
-        .bind(&c.model)
-        .bind(&c.endpoint)
-        .bind(sealed)
-        .bind(id())
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO ai_audit VALUES(?,?,'save')")
+    let action = if c.key.is_empty() {
+        // A preference change must never redirect or even decrypt a saved key.
+        check(c.thinking.is_some(), "请填写有效的 API Key")?;
+        let changed=sqlx::query("UPDATE ai_config SET thinking=?,revision=? WHERE provider=? AND model=? AND endpoint=?")
+            .bind(&c.thinking).bind(id()).bind(&c.provider).bind(&c.model).bind(&c.endpoint)
+            .execute(&mut *tx).await?.rows_affected();
+        check(changed == 1, "更改模型或地址时请重新输入 API Key")?;
+        "thinking"
+    } else {
+        c.client()?;
+        let sealed = s.vault.seal(&c.context(), &c.key)?;
+        sqlx::query("INSERT OR REPLACE INTO ai_config(id,provider,model,endpoint,sealed,revision,thinking) VALUES(1,?,?,?,?,?,?)")
+            .bind(&c.provider).bind(&c.model).bind(&c.endpoint).bind(sealed).bind(id()).bind(&c.thinking).execute(&mut *tx).await?;
+        "save"
+    };
+    sqlx::query("INSERT INTO ai_audit VALUES(?,?,?)")
         .bind(now())
         .bind(&u.sub)
+        .bind(action)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -132,12 +235,13 @@ pub async fn remove(State(s): State<App>, u: User) -> Reply {
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
-pub async fn configured(s: &App) -> Result<Option<(Model, String)>> {
-    type Row = (String, String, String, Vec<u8>, String);
-    let Some((provider, model, endpoint, sealed, rev)) =
-        sqlx::query_as::<_, Row>("SELECT provider,model,endpoint,sealed,revision FROM ai_config")
-            .fetch_optional(&s.db)
-            .await?
+pub async fn configured(s: &App) -> Result<Option<(Client, String)>> {
+    type Row = (String, String, String, Vec<u8>, String, Option<String>);
+    let Some((provider, model, endpoint, sealed, rev, thinking)) = sqlx::query_as::<_, Row>(
+        "SELECT provider,model,endpoint,sealed,revision,thinking FROM ai_config",
+    )
+    .fetch_optional(&s.db)
+    .await?
     else {
         return Ok(None);
     };
@@ -146,28 +250,20 @@ pub async fn configured(s: &App) -> Result<Option<(Model, String)>> {
         model,
         endpoint,
         key: String::new(),
+        thinking,
     };
     config.key = s.vault.open(&config.context(), sealed)?;
     Ok(Some((config.client()?, rev)))
 }
-pub async fn probe(State(s): State<App>, u: User) -> Reply {
+pub async fn probe(State(s): State<App>, u: User, headers: HeaderMap) -> Result<Response> {
     u.require_superuser()?;
     let (model, _) = configured(&s)
         .await?
         .ok_or_else(|| Error::bad("请先保存配置"))?;
-    let res = model
-        .send(
-            "Reply with OK.",
-            Input::text("Test"),
-            &Options::default()
-                .allow_gateway_response()
-                .max_tokens(128)
-                .timeout(Duration::from_secs(25)),
-            |_| async {},
-        )
-        .await
-        .map_err(|_| Error::bad("连接测试失败，请核对服务地址、模型和密钥"))?;
-    Ok(Json(json!({"ok":true,"streamed":res.streamed})))
+    live(headers,async move{
+        let res=model.request("Reply with OK.","Test".into(),false,128).await?;
+        Ok(Json(json!({"ok":true,"streamed":res.streamed,"thinkingFallback":res.degraded.contains(&Unsupported::Thinking)})))
+    }).await
 }
 #[cfg(test)]
 mod tests {

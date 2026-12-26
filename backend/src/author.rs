@@ -1,5 +1,5 @@
 use super::*;
-use multi_llm_lib::{Input, Model, Options};
+use ai::Client;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -11,7 +11,12 @@ pub struct RequestPlan {
     #[serde(default)]
     history: Vec<String>,
 }
-pub async fn suggest(State(s): State<App>, u: User, Json(d): Json<RequestPlan>) -> Reply {
+pub async fn suggest(
+    State(s): State<App>,
+    u: User,
+    headers: HeaderMap,
+    Json(d): Json<RequestPlan>,
+) -> Result<Response> {
     s.limits.rate.check(format!("suggest:{}", u.sub), 6)?;
     check(
         d.instruction.chars().count() <= 2000 && !d.instruction.trim().is_empty(),
@@ -25,9 +30,9 @@ pub async fn suggest(State(s): State<App>, u: User, Json(d): Json<RequestPlan>) 
         .await?
         .ok_or_else(|| Error::bad("请先由 iam-admin 配置整站 AI，或直接填写 Markdown 规则"))?;
     let payload = json!({"title":d.title,"content":d.content,"output":d.output,"instruction":d.instruction,"prior_requests":d.history});
-    compile(&model, payload).await
+    ai::live(headers, async move { compile(&model, payload).await }).await
 }
-pub(crate) async fn compile(model: &Model, input: Value) -> Reply {
+pub(crate) async fn compile(model: &Client, input: Value) -> Reply {
     let result = request(model, include_str!("prompts/author.md"), input).await?;
     validate(&result)
 }
@@ -42,8 +47,9 @@ pub async fn suggest_layout(
     State(s): State<App>,
     u: User,
     axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
     Json(d): Json<LayoutRequest>,
-) -> Reply {
+) -> Result<Response> {
     s.limits.rate.check(format!("suggest:{}", u.sub), 6)?;
     check(
         (1..=2000).contains(&d.instruction.trim().chars().count()) && d.layout.len() <= 8192,
@@ -58,11 +64,14 @@ pub async fn suggest_layout(
     let (model, _) = ai::configured(&s)
         .await?
         .ok_or_else(|| Error::bad("AI 暂未配置，可直接编辑打包规则"))?;
-    layout(&model, plan, &d.layout, &d.instruction).await
+    ai::live(headers, async move {
+        layout(&model, plan, &d.layout, &d.instruction).await
+    })
+    .await
 }
 
 pub(crate) async fn layout(
-    model: &Model,
+    model: &Client,
     plan: spec::Plan,
     rules: &str,
     instruction: &str,
@@ -88,20 +97,8 @@ pub(crate) async fn layout(
     ))
 }
 
-async fn request(model: &Model, system: &str, input: Value) -> Result<String> {
-    let result = model
-        .send(
-            system,
-            Input::text(input.to_string()),
-            &Options::default()
-                .allow_gateway_response()
-                .json_object()
-                .max_tokens(4096)
-                .timeout(Duration::from_secs(75)),
-            |_| async {},
-        )
-        .await
-        .map_err(|_| Error::bad("AI 整理失败，原始内容已保留，请重试"))?;
+async fn request(model: &Client, system: &str, input: Value) -> Result<String> {
+    let result = model.request(system, input.to_string(), true, 4096).await?;
     Ok(result.text)
 }
 pub fn object(s: &str) -> Result<Value> {

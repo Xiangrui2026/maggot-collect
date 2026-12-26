@@ -268,6 +268,11 @@
         >前往配置</a
       >}
     </div>
+    } @if(generating){
+    <div class="ai-wait" role="status">
+      <progress aria-label="智能编排进度"></progress>{{aiPhase}}
+      <small>长思考可能需要几分钟，请勿重复提交。</small>
+    </div>
     } @if(aiError){
     <p class="error" role="alert">{{aiError}}</p>
     }

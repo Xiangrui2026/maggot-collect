@@ -2,7 +2,12 @@ import { Component, OnInit, inject } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { Site, call, message } from "./api";
 import { Icon } from "./icon";
-type Config = { provider: string; model: string; endpoint: string };
+type Config = {
+  thinking: string;
+  provider: string;
+  model: string;
+  endpoint: string;
+};
 @Component({
   selector: "mc-settings",
   imports: [FormsModule, Icon],
@@ -23,7 +28,7 @@ type Config = { provider: string; model: string; endpoint: string };
           <p class="muted">
             {{
               active
-                ? "已启用。保存将替换原模型和密钥。"
+                ? "已启用。仅调整强度时可留空密钥。"
                 : "尚未启用。此配置用于所有收集器。"
             }}密钥加密保存在服务端，保存后无法查看。
           </p>
@@ -31,7 +36,12 @@ type Config = { provider: string; model: string; endpoint: string };
           ><select
             [(ngModel)]="config.provider"
             id="provider"
-            (ngModelChange)="config.endpoint = ''; config.model = ''; key = ''"
+            (ngModelChange)="
+              config.endpoint = '';
+              config.model = '';
+              key = '';
+              config.thinking = $event === 'deepseek' ? 'off' : 'default'
+            "
           >
             <option value="deepseek">DeepSeek</option>
             <option value="openai">OpenAI</option>
@@ -57,17 +67,37 @@ type Config = { provider: string; model: string; endpoint: string };
             placeholder="填写服务商提供的模型 ID"
             maxlength="160"
           />
+          <label for="thinking">思考强度</label>
+          <select id="thinking" [(ngModel)]="config.thinking">
+            <option value="default">模型默认</option>
+            <option value="off">关闭</option>
+            <option value="low">低</option>
+            <option value="medium">中</option>
+            <option value="high">高</option>
+          </select>
+          <small
+            >编排、提取和汇总均使用此设置。较高强度可能增加耗时和费用。
+            @if (config.provider === "deepseek") {
+              DeepSeek 的低、中、高均为开启。
+            }
+            明确拒绝思考参数时将尝试使用模型默认设置。</small
+          >
           <label for="secret">API Key</label
           ><input
             id="secret"
             type="password"
             autocomplete="new-password"
             [(ngModel)]="key"
-            [placeholder]="active ? '已保存，重新输入才能更改' : '输入密钥'"
+            [placeholder]="active ? '仅换模型、地址或密钥时需填写' : '输入密钥'"
           />
           <p class="notice">
             连接测试会向已保存的服务发出一次简短请求，可能产生费用。切换服务前请确认数据接收方。
           </p>
+          @if (phase) {
+            <div class="ai-wait" role="status">
+              <progress aria-label="测试连接中"></progress>{{ phase }}
+            </div>
+          }
           <div class="actions">
             @if (active) {
               <button class="secondary" [disabled]="busy" (click)="remove()">
@@ -81,7 +111,7 @@ type Config = { provider: string; model: string; endpoint: string };
               (click)="save()"
               [disabled]="
                 busy ||
-                !key.trim() ||
+                (!key.trim() && !sameModel) ||
                 !config.model.trim() ||
                 (config.provider === 'custom' && !config.endpoint.trim())
               "
@@ -99,7 +129,22 @@ type Config = { provider: string; model: string; endpoint: string };
 })
 export class Settings implements OnInit {
   site = inject(Site);
-  config: Config = { provider: "deepseek", endpoint: "", model: "" };
+  phase = "";
+  saved?: Config;
+  get sameModel() {
+    return (
+      !!this.saved &&
+      this.saved.provider === this.config.provider &&
+      this.saved.model === this.config.model &&
+      this.saved.endpoint === this.config.endpoint
+    );
+  }
+  config: Config = {
+    thinking: "off",
+    provider: "deepseek",
+    endpoint: "",
+    model: "",
+  };
   key = "";
   busy = false;
   active = false;
@@ -114,7 +159,8 @@ export class Settings implements OnInit {
     try {
       const data = await call<{ config: Config | null }>("admin/ai");
       this.active = !!data.config;
-      if (data.config) this.config = data.config;
+      this.saved = data.config ?? undefined;
+      if (data.config) this.config = { ...data.config };
     } catch (e) {
       this.error = message(e);
     }
@@ -131,6 +177,7 @@ export class Settings implements OnInit {
       this.error = message(e);
     } finally {
       this.busy = false;
+      this.phase = "";
     }
   }
   save() {
@@ -148,7 +195,14 @@ export class Settings implements OnInit {
   }
   test() {
     this.action(async () => {
-      const data = await call<{ streamed: boolean }>("admin/ai/test", {});
+      this.phase = "等待模型响应";
+      const data = await call<{ streamed: boolean; thinkingFallback: boolean }>(
+        "admin/ai/test",
+        {},
+        "POST",
+        (label) => (this.phase = label),
+      );
+      if (data.thinkingFallback) return "连接成功，接口已改用模型默认强度";
       return data.streamed ? "流式连接成功" : "连接成功，服务返回完整响应";
     });
   }

@@ -677,3 +677,32 @@ footer a {
     gap: 12px;
   }
 }
+
+.ai-wait {
+  display: grid;
+  gap: 7px;
+  color: var(--blue);
+  font-size: 14px;
+}
+.ai-wait progress {
+  display: block;
+  background: linear-gradient(90deg, #edf1f9 20%, var(--blue) 50%, #edf1f9 80%);
+  background-size: 220% 100%;
+  animation: ai-progress 1.8s linear infinite;
+}
+.ai-wait progress::-webkit-progress-bar {
+  background-color: transparent;
+}
+@keyframes ai-progress {
+  from {
+    background-position: 110% 0;
+  }
+  to {
+    background-position: -110% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-wait progress {
+    animation: none;
+  }
+}

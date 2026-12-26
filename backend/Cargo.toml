@@ -5,7 +5,7 @@ version = "0.1.0"
 rust-version = "1.98"
 
 [dependencies]
-multi-llm-lib = { git = "https://github.com/Xiangrui2026/multi-llm-lib", rev = "f116b618530125d5a2e33dfb8c0889cdda45b8b0" }
+multi-llm-lib = { git = "https://github.com/Xiangrui2026/multi-llm-lib", rev = "7eeeaee491710024976fe5b0648b6274ff8fabf4" }
 anyhow = "1"
 async-trait = "0.1"
 argon2 = "0.5"
@@ -25,12 +25,13 @@ sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["derive", "postgres", "sqlite", "runtime-tokio", "migrate", "macros"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros","rt-multi-thread","net","fs","io-util","signal","time","sync"] }
+tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["io","io-util"] }
 tower-http = { version = "0.6", features = ["fs","compression-gzip"] }
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-multi-llm-lib = { git = "https://github.com/Xiangrui2026/multi-llm-lib", rev = "f116b618530125d5a2e33dfb8c0889cdda45b8b0", features = ["test-support"] }
+multi-llm-lib = { git = "https://github.com/Xiangrui2026/multi-llm-lib", rev = "7eeeaee491710024976fe5b0648b6274ff8fabf4", features = ["test-support"] }
 tower = {version = "0.5", features = ["util"]}
 
 [profile.release]

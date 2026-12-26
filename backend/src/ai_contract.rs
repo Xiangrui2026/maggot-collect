@@ -7,7 +7,7 @@ use crate::{
 };
 use multi_llm_lib::Model;
 
-async fn fixture(text: String, stream: bool) -> (Model, tokio::sync::mpsc::Receiver<Value>) {
+async fn fixture(text: String, stream: bool) -> (ai::Client, tokio::sync::mpsc::Receiver<Value>) {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let endpoint = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
@@ -22,7 +22,11 @@ async fn fixture(text: String, stream: bool) -> (Model, tokio::sync::mpsc::Recei
                 let frame = json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]});
                 (
                     [(header::CONTENT_TYPE, "text/event-stream")],
-                    format!("data: {frame}\n\ndata: [DONE]\n\n"),
+                    format!(
+                        "data: {reasoning}\n\ndata: {frame}\n\ndata: [DONE]\n\n",
+                        reasoning =
+                            json!({"choices":[{"delta":{"reasoning":"private reasoning"}}]})
+                    ),
                 )
                     .into_response()
             } else {
@@ -35,11 +39,12 @@ async fn fixture(text: String, stream: bool) -> (Model, tokio::sync::mpsc::Recei
     let model = Model::new("openai", "fixture", "fixture-key", "")
         .unwrap()
         .test_server(reqwest::Url::parse(&url).unwrap());
-    (model, rx)
+    (ai::Client::fixture(model), rx)
 }
 
 async fn sent(rx: &mut tokio::sync::mpsc::Receiver<Value>) -> Value {
     let req = rx.recv().await.unwrap();
+    assert_eq!(req["reasoning_effort"], "high");
     assert!(req["stream"].as_bool().unwrap());
     assert!(!req.to_string().contains("fixture-key"));
     serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap()
@@ -157,4 +162,25 @@ async fn summary_uses_the_final_prompt_and_rejects_empty_output() {
     assert_eq!(sent(&mut requests).await, data);
     let (model, _rx) = fixture(" ".into(), false).await;
     assert!(export::ask(&model, json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn live_requests_report_counts_and_validated_results_only() {
+    let (model, mut rx) = fixture("summary".into(), true).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT, "text/event-stream".parse().unwrap());
+    let response = ai::live(headers, async move {
+        let text = export::ask(&model, json!({})).await?;
+        Ok(Json(json!({"text":text})))
+    })
+    .await
+    .unwrap();
+    let data = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    let data = String::from_utf8(data.to_vec()).unwrap();
+    assert!(data.contains("模型正在思考") && data.contains("17"));
+    assert!(data.contains("summary"));
+    assert!(!data.contains("private") && !data.contains("fixture-key"));
+    sent(&mut rx).await;
 }

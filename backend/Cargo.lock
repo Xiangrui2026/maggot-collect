@@ -1195,6 +1195,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "tower",
  "tower-http",
@@ -1279,11 +1280,12 @@ dependencies = [
 
 [[package]]
 name = "multi-llm-lib"
-version = "0.1.0"
-source = "git+https://github.com/Xiangrui2026/multi-llm-lib?rev=f116b618530125d5a2e33dfb8c0889cdda45b8b0#f116b618530125d5a2e33dfb8c0889cdda45b8b0"
+version = "0.2.0"
+source = "git+https://github.com/Xiangrui2026/multi-llm-lib?rev=7eeeaee491710024976fe5b0648b6274ff8fabf4#7eeeaee491710024976fe5b0648b6274ff8fabf4"
 dependencies = [
  "base64 0.22.1",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]

@@ -270,6 +270,9 @@
           [disabled]="planning||pending"
           placeholder="例如，把每个班的作业分别打成一个 ZIP，另加一份按姓名、学号排列的名单。"
         ></textarea>
+        @if(planning && aiPhase) {
+          <div class="ai-wait" role="status"><progress aria-label="生成建议进度"></progress>{{aiPhase}}</div>
+        }
         <p class="tip">仅发送字段名与类型、本次打包规则和要求，不发送答卷。</p>
         <div class="actions end">
           <button

@@ -158,6 +158,7 @@ export class EditorPage implements OnInit, OnDestroy {
     }
   }
   generating = false;
+  aiPhase = "";
   aiError = "";
   private timer?: number;
   private version = 0;
@@ -335,6 +336,7 @@ export class EditorPage implements OnInit, OnDestroy {
       return;
     }
     this.generating = true;
+    this.aiPhase = "等待模型响应";
     this.aiError = "";
     try {
       const { title, content, output } =
@@ -342,13 +344,18 @@ export class EditorPage implements OnInit, OnDestroy {
       const request =
         this.instruction.trim() ||
         "请根据收集内容和输出内容里的描述整理表单，保留给填写者的说明，检查打包和汇总要求。";
-      this.suggestion = await call("suggest", {
-        title,
-        content,
-        output,
-        instruction: request,
-        history: this.history.slice(-6),
-      });
+      this.suggestion = await call(
+        "suggest",
+        {
+          title,
+          content,
+          output,
+          instruction: request,
+          history: this.history.slice(-6),
+        },
+        "POST",
+        (label) => (this.aiPhase = label),
+      );
       this.history.push(request);
       this.instruction = "";
     } catch (e) {

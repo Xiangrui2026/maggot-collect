@@ -64,6 +64,7 @@ export class Manage implements OnInit, OnDestroy {
   instructions = "";
   proposed?: { layout: string; explanation: string };
   planning = false;
+  aiPhase = "";
   private requestID = 0;
   close = true;
   expected = 0;
@@ -224,12 +225,18 @@ export class Manage implements OnInit, OnDestroy {
     if (this.planning || this.pending) return;
     this.actionError = "";
     this.planning = true;
+    this.aiPhase = "";
     const id = ++this.requestID;
     try {
       if (useModel) {
+        this.aiPhase = "等待模型响应";
         const suggestion = await call<{ layout: string; explanation: string }>(
           "forms/" + this.id + "/suggest-layout",
           { layout: this.layout, instruction: this.instructions.trim() },
+          "POST",
+          (label) => {
+            if (this.requestID === id) this.aiPhase = label;
+          },
         );
         if (this.requestID === id) this.proposed = suggestion;
       } else {
